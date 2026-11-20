@@ -17,7 +17,7 @@ use crate::{Accept, Input, Prompt, Result, Session, Step};
 
 /// The rules the Command Aliases dialog checks before it sends an alias to ALIASEDIT.
 pub use pgp::{MAX_ALIAS_PROFILE_BYTES, MAX_ALIASES, alias_name, alias_profile, command_id, restore_aliases};
-pub(crate) use pgp::{specs as alias_specs, user_alias};
+pub(crate) use pgp::{greek_alias, specs as alias_specs, user_alias};
 pub use template::{qnew_template, set_qnew_template};
 
 /// Largest drawing accepted from a local path, matching the per-file xref limit. A path naming an
@@ -65,6 +65,22 @@ pub fn set_entity_codec(c: EntityCodec) {
 }
 pub fn entity_codec() -> Option<&'static EntityCodec> {
     CODEC.get()
+}
+
+/// The drawing's non-graphic records as written (tables, BLOCK records, objects): each one's
+/// type, groups after the type and role (see [`cadcraft_doc::foreign::ForeignKey`]). AutoLISP's
+/// `namedobjdict`, `tblobjname` and `handent` of non-graphic objects read them (installed by the
+/// app with the DXF writer, a lower layer; kept apart from [`EntityCodec`] so hosts that only
+/// need entities don't have to provide it).
+pub type ObjectRecords = fn(&Drawing) -> Vec<(String, Vec<craft_dxf::Tag>, Option<cadcraft_doc::foreign::ForeignKey>)>;
+
+static OBJECT_RECORDS: OnceLock<ObjectRecords> = OnceLock::new();
+
+pub fn set_object_records(f: ObjectRecords) {
+    let _ = OBJECT_RECORDS.set(f);
+}
+pub fn object_records() -> Option<ObjectRecords> {
+    OBJECT_RECORDS.get().copied()
 }
 
 /// COMPARE (drawing comparison).
@@ -224,6 +240,7 @@ fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
         let path = _path;
         #[cfg(not(target_arch = "wasm32"))]
         {
+            crate::file_access::check_read(path).map_err(|e| bad("script", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_SCRIPT_BYTES).map_err(|e| bad("script", format!("{path}: {e}")))?;
             String::from_utf8_lossy(&bytes).into_owned()
@@ -304,6 +321,7 @@ pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String
             let Some(text_path) = path.to_str() else {
                 return Err(bad("open", format!("{shown}: the file name is not valid Unicode, so CADCraft can't save back to it")));
             };
+            crate::file_access::check_read(text_path).map_err(|e| bad("open", e))?;
             let bytes = crate::capped_read::read_capped(path, MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{shown}: {e}")))?;
             read_bytes(&bytes, text_path, Some(text_path.to_string()))
         });
@@ -328,6 +346,7 @@ pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     Ok(opened(s, i, true))
 }
 
+/// Parse a drawing's bytes, and search its folder for fonts where the automation roots allow.
 fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile> {
     let hooks = io().ok_or_else(|| bad("open", "file formats are not available in this build"))?;
     let drawing = (hooks.read)(bytes, name).map_err(|e| bad("open", e))?;
@@ -338,7 +357,17 @@ fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile
     if let Some(dir) = path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
         // A bare file name is in the current folder.
         let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
-        cadcraft_fonts::shx::add_drawing_dir(&std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        match crate::file_access::current() {
+            None => cadcraft_fonts::shx::add_drawing_dir(&dir),
+            // The folder holds no record of the roots, and a font's name there can be a link leading
+            // out of them: the search asks the roots about each file before it opens one.
+            Some(roots) => {
+                let owner = format!("{:?}|{:?}", roots.read_root(), roots.write_root());
+                let guard = std::sync::Arc::new(move |font: &std::path::Path| roots.check(font, crate::file_access::Access::Read).is_ok());
+                cadcraft_fonts::shx::add_drawing_dir_guarded(&dir, &owner, guard);
+            }
+        }
     }
     Ok(ReadFile { drawing, binary_dxf: craft_dxf::is_binary(bytes), name: name.to_string(), path })
 }
@@ -381,6 +410,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
         let path = _path;
         #[cfg(not(target_arch = "wasm32"))]
         {
+            crate::file_access::check_read(path).map_err(|e| bad("open", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
@@ -408,6 +438,7 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.cancel();
     s.docs.remove(i);
+    s.lisp_forget_closed();
     if i < s.active {
         // An earlier drawing went away: the active one shifted down by one.
         s.active -= 1;
@@ -423,6 +454,7 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
     s.cancel();
     s.docs.clear();
+    s.lisp_forget_closed();
     s.active = 0;
     s.bump_doc_epoch();
     ok()
@@ -464,6 +496,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<usiz
 fn store(path: &str, bytes: &[u8]) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
         // A file in a folder still to be made has nothing to back up.
         if is_drawing_file(path) && crate::autosave::isavebak() && crate::atomic_write::missing_folder(std::path::Path::new(path)).is_none() {
             backup(std::path::Path::new(path))
@@ -673,7 +706,9 @@ fn backup(path: &std::path::Path) -> std::io::Result<()> {
     };
     let (head, tail, len) = ends(&mut src)?;
     let bak = backup_path(path);
-    if !backup_replaced(&head, &tail, len, bak.exists()) {
+    // Whether the .bak name is taken is asked without following a link there: a link leading out of
+    // the roots (or to another computer) isn't looked at.
+    if !backup_replaced(&head, &tail, len, std::fs::symlink_metadata(&bak).is_ok()) {
         log::warn!("save: {} doesn't look like a whole drawing; its backup is left as it was", path.display());
         return Ok(());
     }
@@ -1131,46 +1166,14 @@ fn run_saveas_reporting(s: &mut Session, p: &Value) -> Result<Value> {
     save_reporting(s, p, run_saveas, asked)
 }
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
+/// Encode bytes with the standard padded Base64 alphabet.
 pub fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk.first().copied().unwrap_or(0), chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(B64[((n >> (18 - 6 * i)) & 63) as usize]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    craft_mime::base64::STANDARD.encode(data)
 }
 
+/// Decode the legacy file/control Base64 form, retaining its permissive alphabet and padding.
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0;
-    for c in s.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' | b'\n' | b'\r' | b' ' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
+    craft_mime::base64_compat::decode(s).ok()
 }
 
 #[cfg(test)]
@@ -1179,6 +1182,20 @@ mod tests {
 
     use crate::Session;
     use crate::temp_dir::TempDir;
+
+    /// Whether the `.bak` name is taken is asked without following a link there: a dangling link
+    /// counts as taken, so a file that doesn't look like a drawing leaves it alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_bak_name_counts_as_a_backup_without_being_followed() {
+        let dir = TempDir::new("cc-bak-link");
+        let path = dir.join("plain.dxf");
+        std::fs::write(&path, "just some text, not a drawing").unwrap();
+        let bak = super::backup_path(&path);
+        std::os::unix::fs::symlink(dir.join("nowhere"), &bak).unwrap();
+        super::backup(&path).unwrap();
+        assert!(std::fs::symlink_metadata(&bak).unwrap().file_type().is_symlink(), "the link is left as it was");
+    }
 
     /// A backup is never more open than the drawing or the old `.bak`, and loses the group bits when
     /// it would keep the old `.bak`'s group while the drawing is in another.
