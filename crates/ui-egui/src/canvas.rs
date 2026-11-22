@@ -553,7 +553,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             crate::viewcube::ucs_icon(app, ui, rect, &place);
         }
     }
-    if app.ui.show_viewcube && sheet.is_none() {
+    if app.ui.show_viewcube && sheet.is_none() && !crate::chrome::compact_drawing(app, ui) {
         draw_viewcube(app, ui, rect);
     }
     viewport_label(painter, rect);
