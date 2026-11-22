@@ -1569,7 +1569,8 @@ mod compact_drawing_tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 776.0))),
                     ..Default::default()
                 };
-                let _ = ctx.run_ui(input, |ui| app.ui(ui));
+                let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+                output.textures_delta.clear();
             }
             app.canvas.rect.expect("active drawing")
         };
