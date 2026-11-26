@@ -789,19 +789,30 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
     let tree = tree(app);
     let mut clicked = None;
-    egui::Panel::top("cc_menubar").exact_size(22.0).frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
+    let compact = crate::chrome::compact_drawing(app, ui);
+    let panel = egui::Panel::top("cc_menubar");
+    let panel = if compact { panel.resizable(false) } else { panel.exact_size(22.0) };
+    panel.frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
         ui,
         |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                // Titles first, so a hovered title can take over before any menu is drawn.
-                let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
-                switch_on_hover(ui.ctx(), &titles);
-                for ((_, entries), title) in tree.iter().zip(&titles) {
-                    egui::Popup::menu(title).show(|ui| {
-                        for e in entries {
-                            entry_ui(ui, e, &mut clicked);
-                        }
-                    });
+                let mut show_titles = |ui: &mut egui::Ui| {
+                    // Titles first, so a hovered title can take over before any menu is drawn.
+                    let titles: Vec<_> = tree.iter().map(|(name, _)| ui.button(crate::i18n::menu(name))).collect();
+                    switch_on_hover(ui.ctx(), &titles);
+                    for ((_, entries), title) in tree.iter().zip(&titles) {
+                        egui::Popup::menu(title).show(|ui| {
+                            for e in entries {
+                                entry_ui(ui, e, &mut clicked);
+                            }
+                        });
+                    }
+                };
+                if compact {
+                    ui.spacing_mut().interact_size.y = 32.0;
+                    ui.horizontal_wrapped(show_titles);
+                } else {
+                    show_titles(ui);
                 }
             });
         },
@@ -1006,6 +1017,28 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn menu_categories_stay_visible_in_narrow_windows() {
+        let mut app = crate::CadApp::new(Session::new(), Services::default());
+        app.integrated_titlebar = false;
+        for width in [336.0, 411.0, 1300.0] {
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0));
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                super::menu_bar(&mut app, ui);
+            });
+            for name in super::MENUS {
+                let label = crate::i18n::menu(name);
+                let visible = output.shapes.iter().any(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else { return false };
+                    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                    text.galley.job.text == label && shape.clip_rect.intersect(screen).contains_rect(bounds)
+                });
+                assert!(visible, "{name} is clipped at width {width}");
+            }
+        }
+    }
+
     #[test]
     fn account_file_commands_wait_for_the_host_and_leave_the_current_drawing_untouched() {
         use crate::AccountDrawingRequest as Request;
