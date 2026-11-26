@@ -810,7 +810,10 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
                 };
                 if compact {
                     ui.spacing_mut().interact_size.y = 32.0;
-                    ui.horizontal_wrapped(show_titles);
+                    let rows = ui.horizontal_wrapped(show_titles).response;
+                    if rows.rect.bottom() > ui.clip_rect().bottom() {
+                        ui.ctx().request_discard("Fit compact menu rows");
+                    }
                 } else {
                     show_titles(ui);
                 }
@@ -1021,12 +1024,13 @@ mod tests {
     fn menu_categories_stay_visible_in_narrow_windows() {
         let mut app = crate::CadApp::new(Session::new(), Services::default());
         app.integrated_titlebar = false;
-        for width in [336.0, 411.0, 1300.0] {
-            let ctx = egui::Context::default();
+        let ctx = egui::Context::default();
+        for width in [336.0, 1300.0, 411.0] {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0));
-            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                 super::menu_bar(&mut app, ui);
             });
+            output.textures_delta.clear();
             for name in super::MENUS {
                 let label = crate::i18n::menu(name);
                 let visible = output.shapes.iter().any(|shape| {
