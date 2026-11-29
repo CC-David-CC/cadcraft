@@ -578,7 +578,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             crate::viewcube::ucs_icon(app, ui, rect, &place);
         }
     }
-    if app.ui.show_viewcube && sheet.is_none() {
+    if app.ui.show_viewcube && sheet.is_none() && !crate::chrome::compact_drawing(app, ui) {
         draw_viewcube(app, ui, rect);
     }
     viewport_label(painter, rect);
@@ -875,6 +875,15 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
     if !ctx.text_edit_focused() && focused.is_none_or(|id| layer(id) == layer(drawing)) {
         ctx.memory_mut(|memory| memory.request_focus(drawing));
     }
+}
+
+/// Present the drawing and keep the window's keyboard routing in sync with its current edit.
+pub(crate) fn show_drawing(app: &mut CadApp, ui: &mut egui::Ui) {
+    // Declare before the widgets for Tab order and after them for input handled in this pass.
+    crate::framework::host_canvas(ui.ctx(), crate::cmdline::tab_has_work(app));
+    show(app, ui);
+    focus_opened(app, ui.ctx());
+    crate::framework::host_canvas(ui.ctx(), crate::cmdline::tab_has_work(app));
 }
 
 /// Draw the drawing area and handle its input (zoom and pan, picking, the crosshair) for this

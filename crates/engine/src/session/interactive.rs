@@ -131,9 +131,7 @@ impl Session {
             }
             return Err(EngineError::UnknownCommand(typed.to_string()));
         };
-        if let Some(why) = crate::file_access::commands::refusal(spec.id) {
-            return Err(EngineError::Disabled(spec.id.into(), why));
-        }
+        self.require_local_file_command(spec.id)?;
         if transparent && spec.transparent && self.running.is_some() {
             // Transparent commands (zoom, pan…) run without cancelling the active one.
             if spec.interactive.is_none() {

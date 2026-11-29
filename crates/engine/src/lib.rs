@@ -122,6 +122,8 @@ pub struct Session {
     /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
     /// restored around each slice of a routine, so nesting keeps the outer answer.
     program_input: bool,
+    /// The host owns this drawing's lifetime and account file binding.
+    account_managed_drawing: bool,
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
@@ -209,6 +211,21 @@ impl Session {
         s.new_drawing(false);
         s
     }
+    /// Start a drawing session whose file operations are owned by the account host.
+    pub fn account_drawing() -> Self {
+        Self { account_managed_drawing: true, ..Self::empty() }
+    }
+
+    fn require_local_file_command(&self, id: &str) -> Result<()> {
+        if let Some(why) = crate::file_access::commands::refusal(id) {
+            return Err(EngineError::Disabled(id.into(), why));
+        }
+        if self.account_managed_drawing && matches!(id, "new" | "open" | "close" | "closeall" | "qsave" | "saveas" | "recover") {
+            return Err(EngineError::Disabled(id.to_owned(), "Use the WebOS account window for drawing file operations.".into()));
+        }
+        Ok(())
+    }
+
     /// A session with no open drawing (the Start tab).
     pub fn empty() -> Self {
         Session {
@@ -223,6 +240,7 @@ impl Session {
             last_finished: None,
             in_script: false,
             program_input: false,
+            account_managed_drawing: false,
             suspended: None,
             log: Vec::new(),
             last_command: None,

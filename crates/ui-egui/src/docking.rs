@@ -658,6 +658,30 @@ pub fn native_input_blocked(app: &crate::CadApp, ctx: &egui::Context) -> bool {
     app.shows_modal() || ctx.memory(|memory| memory.top_modal_layer()).is_some()
 }
 
+/// Render a panel in the dock or the compact drawing layout.
+pub(crate) fn panel_body(app: &mut crate::CadApp, panel: &Panel, ui: &mut egui::Ui) {
+    match panel {
+        // The drawing is its group's `group_view`.
+        Panel::Canvas => {}
+        Panel::ToolSets => crate::palettes::toolsets(app, ui),
+        Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
+        Panel::Layers => {
+            egui::ScrollArea::vertical().id_salt("dock-layers").auto_shrink([false, false]).show(ui, |ui| crate::palettes::layers_section(app, ui));
+        }
+        Panel::Properties => {
+            egui::ScrollArea::vertical().id_salt("dock-properties").auto_shrink([false, false]).show(ui, |ui| {
+                crate::shortcut_menus::palette(app, ui, crate::palettes::properties_section, crate::shortcut_menus::properties_entries)
+            });
+        }
+        Panel::ExternalRefs => {
+            egui::ScrollArea::both().id_salt("dock-xrefs").auto_shrink([false, false]).show(ui, |ui| crate::xrefs::section(app, ui));
+        }
+        Panel::Blocks => {
+            egui::ScrollArea::vertical().id_salt("dock-blocks").auto_shrink([false, false]).show(ui, |ui| crate::blocks_palette::section(app, ui));
+        }
+    }
+}
+
 /// The dock's panels over the app in one pass.
 struct Panels<'a> {
     app: &'a mut crate::CadApp,
@@ -669,32 +693,7 @@ impl DockPanels<Panel> for Panels<'_> {
     /// Render `panel`'s existing view; Layers, Properties and External References scroll independently.
     fn body(&mut self, panel: &Panel, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         let app = &mut *self.app;
-        match panel {
-            // The drawing is its group's `group_view`.
-            Panel::Canvas => {}
-            Panel::ToolSets => crate::palettes::toolsets(app, ui),
-            Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
-            Panel::Layers => {
-                egui::ScrollArea::vertical()
-                    .id_salt("dock-layers")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| crate::palettes::layers_section(app, ui));
-            }
-            Panel::Properties => {
-                egui::ScrollArea::vertical().id_salt("dock-properties").auto_shrink([false, false]).show(ui, |ui| {
-                    crate::shortcut_menus::palette(app, ui, crate::palettes::properties_section, crate::shortcut_menus::properties_entries)
-                });
-            }
-            Panel::ExternalRefs => {
-                egui::ScrollArea::both().id_salt("dock-xrefs").auto_shrink([false, false]).show(ui, |ui| crate::xrefs::section(app, ui));
-            }
-            Panel::Blocks => {
-                egui::ScrollArea::vertical()
-                    .id_salt("dock-blocks")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| crate::blocks_palette::section(app, ui));
-            }
-        }
+        panel_body(app, panel, ui);
         let viewport = ui.ctx().viewport_id();
         if viewport != egui::ViewportId::ROOT {
             self.focused_windows.retain(|window| *window != viewport);
@@ -710,13 +709,8 @@ impl DockPanels<Panel> for Panels<'_> {
         if !panels.contains(&Panel::Canvas) {
             return None;
         }
-        // Declared before the widgets drawn over it, for its place in Tab order, and again after this pass's input has
-        // changed what Tab has to do.
-        crate::framework::host_canvas(ui.ctx(), crate::cmdline::tab_has_work(self.app));
         ui.painter().rect_filled(rect, 0.0, crate::theme::Tokens::get().canvas);
-        crate::canvas::show(self.app, ui);
-        crate::canvas::focus_opened(self.app, ui.ctx());
-        crate::framework::host_canvas(ui.ctx(), crate::cmdline::tab_has_work(self.app));
+        crate::canvas::show_drawing(self.app, ui);
         Some(rect.height())
     }
 }
