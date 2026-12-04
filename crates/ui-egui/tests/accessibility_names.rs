@@ -98,3 +98,15 @@ fn accesskit_root_carries_the_interface_language() {
     assert_eq!(h.state().language(), "de");
     assert_eq!(h.root().accesskit_node().data().language(), Some("de"), "the root node carries the shown language");
 }
+
+#[test]
+fn hosted_about_preserves_the_license_and_removes_the_project_controls() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.account_drawing = Some(Box::new(|_| Ok(())));
+    app.ui.dialog = Some("about".into());
+    let mut h = harness(app);
+    h.run_steps(4);
+    h.get_by_label_contains("MIT OR Apache-2.0");
+    assert!(h.query_by_label("Join us on Discord").is_none());
+    assert!(h.query_by_label("getartcraft.com/apps/cadcraft").is_none());
+}
