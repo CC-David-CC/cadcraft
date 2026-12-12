@@ -2043,6 +2043,7 @@ mod compact_drawing_tests {
         let mut app = CadApp::new(session, Services::default());
         app.integrated_titlebar = false;
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let dock = app.ui.docking.clone();
         let layout = |app: &mut CadApp, width| {
             for _ in 0..3 {
