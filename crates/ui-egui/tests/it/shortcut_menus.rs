@@ -98,7 +98,7 @@ fn layout_tab_menu() {
     choose(&mut app, &g, "Rename Layout");
     assert!(app.session.prompt_text().contains("new layout name"), "{}", app.session.prompt_text());
     app.cmdline("Sheet A");
-    assert!(layout_names(&app).contains(&"Sheet A".to_string()), "{:?}", layout_names(&app));
+    assert!(layout_names(&app).iter().any(|name| name == "Sheet A"), "{:?}", layout_names(&app));
 
     let second = before[1].clone();
     let g = sm::layout_tab_entries(&app, &second);

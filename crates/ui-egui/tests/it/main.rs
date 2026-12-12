@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod accessibility_names;
 mod agents_window;
 mod alias_dialog;
