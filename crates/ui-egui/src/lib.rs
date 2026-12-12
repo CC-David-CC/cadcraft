@@ -290,6 +290,18 @@ pub enum Pick {
 /// chosen path, or `None` when the dialog is cancelled ([`Services::start_pick`]).
 pub type StartPick = Box<dyn Fn(Pick, Box<dyn FnOnce(Option<String>) + Send>)>;
 
+/// Drawing actions whose result is owned by the account window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AccountDrawingRequest {
+    New,
+    Open(Option<String>),
+    Save,
+    SaveAs,
+    Close,
+}
+
+pub type AccountDrawingFn = Box<dyn Fn(AccountDrawingRequest) -> Result<(), String>>;
+
 /// What to do with the path a file dialog chose ([`CadApp::pick_then`]).
 type PickDone = Box<dyn FnOnce(&mut CadApp, String) -> Result<Value, String>>;
 
@@ -323,7 +335,10 @@ pub struct CadApp {
     pub services: Services,
     /// Disabled until an explicit same-origin web host registers a provider.
     pub file_providers: file_providers::Host,
+    pub account_drawing: Option<AccountDrawingFn>,
     pub canvas: canvas::CanvasState,
+    /// Optional palette below the canvas in the narrow drawing workspace.
+    compact_panel: Option<docking::Panel>,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
     /// Calculator data shared by its floating and docked views; durable fields live in prefs.
@@ -463,7 +478,9 @@ impl CadApp {
             options: options::UiOptions::default(),
             services,
             file_providers: file_providers::Host::default(),
+            account_drawing: None,
             canvas: canvas::CanvasState::default(),
+            compact_panel: None,
             spacemouse: spacemouse::State::default(),
             quickcalc: palettes::quickcalc::State::default(),
             cmd: cmdline::CmdLine::default(),
@@ -1389,23 +1406,31 @@ impl CadApp {
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
         self.follow_title_bar(ui.ctx());
-        chrome::title_and_toolbar(self, ui);
+        let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
+        let compact = has_doc && chrome::compact_drawing(self, ui);
+        if !compact {
+            self.compact_panel = None;
+            chrome::title_and_toolbar(self, ui);
+        }
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
         }
-        if self.ui.show_status_bar {
+        if self.ui.show_status_bar && !compact {
             chrome::status_bar(self, ui);
         }
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
         }
-        let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
-        if has_doc && !self.ui.show_toolsets {
+        if compact {
+            chrome::drawing_controls(self, ui);
+        } else if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }
         self.canvas.esc_used = false;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
-            if has_doc {
+            if compact {
+                canvas::show(self, ui);
+            } else if has_doc {
                 docking::show(self, ui);
             } else {
                 self.canvas.shown = None;
@@ -2004,5 +2029,42 @@ mod tests {
         assert_eq!(a.ui.shortcuts.get("line").map(String::as_str), Some("Ctrl+Shift+L"), "the reset lost a user shortcut");
         assert_eq!(a.ui.last_lisp_dir.as_deref(), Some("lisp-folder"));
         assert_eq!(a.ui.last_pgp_dir.as_deref(), Some("pgp-folder"));
+    }
+}
+
+#[cfg(test)]
+mod compact_drawing_tests {
+    use super::*;
+
+    #[test]
+    fn narrow_palettes_share_height_and_keep_the_stored_desktop_docks() {
+        let mut session = Session::new();
+        session.new_drawing(true);
+        let mut app = CadApp::new(session, Services::default());
+        app.integrated_titlebar = false;
+        let ctx = egui::Context::default();
+        let dock = app.ui.docking.clone();
+        let layout = |app: &mut CadApp, width| {
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 776.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+                output.textures_delta.clear();
+            }
+            app.canvas.rect.expect("active drawing")
+        };
+        let narrow = layout(&mut app, 336.0);
+        assert!(narrow.width() > 320.0);
+        app.compact_panel = Some(docking::Panel::Layers);
+        let layers = layout(&mut app, 336.0);
+        assert_eq!(layers.width(), narrow.width());
+        assert!(layers.height() < narrow.height() && layers.height() > 250.0);
+        let tablet = layout(&mut app, 765.0);
+        assert!(tablet.width() > 740.0);
+        let wide = layout(&mut app, 1600.0);
+        assert!(app.compact_panel.is_none() && wide.width() < 1500.0);
+        assert_eq!(app.ui.docking, dock);
     }
 }

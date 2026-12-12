@@ -41,7 +41,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
         "find" => crate::finddlg::dialog(app, ctx, &mut open),
         crate::keys::DIALOG => crate::keys::dialog(app, ctx, &mut open),
-        "about" => about(ctx, &mut open),
+        "about" => about(ctx, &mut open, app.account_drawing.is_none()),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),
@@ -348,7 +348,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 }
 
 /// About window with About, Contributors and Models tabs, version, licence and project links.
-fn about(ctx: &egui::Context, open: &mut bool) {
+fn about(ctx: &egui::Context, open: &mut bool, project_links: bool) {
     let t = Tokens::get();
     let tab_id = egui::Id::unique("about_tab");
     egui::Window::new(crate::tl!("About CADCraft"))
@@ -368,7 +368,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
             ui.data_mut(|d| d.insert_temp(tab_id, tab));
             ui.separator();
             match tab {
-                1 => crate::credits::contributors_ui(ui),
+                1 => crate::credits::contributors_ui(ui, project_links),
                 2 => crate::credits::models_ui(ui),
                 _ => {
                     // The channel name, so a Nightly bug report names the channel it came from.
@@ -377,8 +377,10 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                     ui.label(crate::tl!("Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust."));
                     ui.add_space(6.0);
                     ui.label(RichText::new(crate::tl!("One of the Crafting Apps by the ArtCraft team and community.")).color(t.text_dim));
-                    ui.hyperlink_to("getartcraft.com/apps/cadcraft", "https://getartcraft.com/apps/cadcraft");
-                    ui.hyperlink_to(crate::tl!("Join us on Discord"), "https://discord.gg/artcraft");
+                    if project_links {
+                        ui.hyperlink_to("getartcraft.com/apps/cadcraft", "https://getartcraft.com/apps/cadcraft");
+                        ui.hyperlink_to(crate::tl!("Join us on Discord"), "https://discord.gg/artcraft");
+                    }
                     ui.add_space(6.0);
                     ui.label(RichText::new(crate::tl!("MIT OR Apache-2.0. Not affiliated with Autodesk, Inc.")).small().color(t.text_faint));
                 }

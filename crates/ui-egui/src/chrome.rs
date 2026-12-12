@@ -50,6 +50,71 @@ const INTEGRATED_TITLE_BAR: f32 = 38.0;
 /// The width of the toolbar's More button.
 const MORE_WIDTH: f32 = 30.0;
 
+/// Left edge of the window title in a title row starting at `left`, `width` wide: centred, but
+/// never under the traffic lights (a long drawing name in a narrow window slides right instead).
+fn title_left(left: f32, width: f32, text_w: f32) -> f32 {
+    (left + (width - text_w) / 2.0).max(left + MAC_CONTENT_LEFT)
+}
+
+/// Keep narrow editors usable with a finger; native integrated title bars retain their window controls.
+pub(crate) fn compact_drawing(app: &CadApp, ui: &egui::Ui) -> bool {
+    !app.integrated_titlebar && ui.ctx().content_rect().width() < 820.0
+}
+
+/// The drawing owns its whole width. A requested palette opens below it without changing the saved desktop dock.
+pub(crate) fn drawing_controls(app: &mut CadApp, ui: &mut egui::Ui) {
+    use crate::docking::{Panel, Panels};
+    use craft_ui::docking::DockContent;
+
+    let t = Tokens::get();
+    let frame = egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(5, 3));
+    egui::Panel::top("compact_drawing_tools").frame(frame).show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = 36.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(crate::tl!("Select")).clicked() {
+                crate::cmdline::escape(app);
+            }
+            for (label, cmd) in [("Line", "line"), ("Circle", "circle")] {
+                if ui.button(crate::i18n::t(label)).clicked() {
+                    crate::cmdline::escape(app);
+                    app.start(cmd);
+                }
+            }
+            if ui.add_enabled(app.session.prompting(), egui::Button::new(crate::tl!("Enter"))).clicked() {
+                crate::cmdline::submit(app);
+            }
+            if ui.add_enabled(!app.session.selection().is_empty(), egui::Button::new(crate::tl!("Erase"))).clicked() {
+                let _ = app.run("erase.selection", json!({}));
+            }
+            if ui.button(crate::tl!("Save")).clicked() {
+                app.start("qsave");
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(crate::tl!("Pan")).clicked() {
+                crate::cmdline::escape(app);
+                app.start("pan");
+            }
+            if ui.button(crate::tl!("Zoom Extents")).clicked() {
+                let _ = app.run("zoom.extents", json!({}));
+            }
+            for (label, panel) in [("Layers", Panel::Layers), ("Properties", Panel::Properties)] {
+                let open = app.compact_panel == Some(panel);
+                if ui.selectable_label(open, crate::i18n::t(label)).clicked() {
+                    app.compact_panel = (!open).then_some(panel);
+                }
+            }
+        });
+    });
+    if let Some(panel) = app.compact_panel {
+        let height = (ui.available_height() * 0.36).min(230.0);
+        egui::Panel::bottom("compact_drawing_panel").exact_size(height).frame(egui::Frame::NONE.fill(t.panel)).show(ui, |ui| {
+            Panels { app, close: None }.body(ui, &panel);
+        });
+    }
+}
+
 /// Title row (with the integrated macOS title bar, or the framework's title bar with the window buttons where the
 /// desktop leaves the frame to the app) and the Tool Bar.
 pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {

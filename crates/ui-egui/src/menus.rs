@@ -435,6 +435,22 @@ fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) ->
 }
 
 fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if let Some(account) = app.account_drawing.as_ref() {
+        use crate::AccountDrawingRequest as Request;
+        let action = match id {
+            "new" | "qnew" => Some(Request::New),
+            "open" | "ui.open" => Some(Request::Open(params["path"].as_str().map(str::to_owned))),
+            "qsave" | "save" => Some(Request::Save),
+            "saveas" | "ui.saveas" => Some(Request::SaveAs),
+            "close" | "closeall" | "ui.quit" => Some(Request::Close),
+            "recover" => return Some(Err("Use the WebOS account window to recover a drawing.".into())),
+            "ui.newtemplate" => return Some(Err("Drawing templates are unavailable in the WebOS account window.".into())),
+            _ => None,
+        };
+        if let Some(action) = action {
+            return Some(account(action).map(|()| Value::Null));
+        }
+    }
     if let Some(result) = route_ui_subsystems(app, id, params) {
         return Some(result);
     }
@@ -840,27 +856,41 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
     let tree = tree(app);
     let mut clicked = None;
-    egui::Panel::top("cc_menubar").exact_size(22.0).frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
+    let compact = crate::chrome::compact_drawing(app, ui);
+    let panel = egui::Panel::top("cc_menubar");
+    let panel = if compact { panel.resizable(false) } else { panel.exact_size(22.0) };
+    panel.frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
         ui,
         |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                // Titles first, so a hovered title can take over before any menu is drawn.
-                let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
-                switch_on_hover(ui.ctx(), &titles);
-                for ((menu, entries), title) in tree.iter().zip(&titles) {
-                    egui::Popup::menu(title).show(|ui| {
-                        if menu == "File" && app.file_providers.enabled() {
-                            let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
-                            if let Some(resource) = resource
-                                && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
-                            {
-                                ui.close();
+                let mut show_titles = |ui: &mut egui::Ui| {
+                    // Titles first, so a hovered title can take over before any menu is drawn.
+                    let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
+                    switch_on_hover(ui.ctx(), &titles);
+                    for ((menu, entries), title) in tree.iter().zip(&titles) {
+                        egui::Popup::menu(title).show(|ui| {
+                            if menu == "File" && app.file_providers.enabled() {
+                                let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
+                                if let Some(resource) = resource
+                                    && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
+                                {
+                                    ui.close();
+                                }
                             }
-                        }
-                        for e in entries {
-                            entry_ui(ui, e, &mut clicked);
-                        }
-                    });
+                            for e in entries {
+                                entry_ui(ui, e, &mut clicked);
+                            }
+                        });
+                    }
+                };
+                if compact {
+                    ui.spacing_mut().interact_size.y = 32.0;
+                    let rows = ui.horizontal_wrapped(show_titles).response;
+                    if rows.rect.bottom() > ui.clip_rect().bottom() {
+                        ui.ctx().request_discard("Fit compact menu rows");
+                    }
+                } else {
+                    show_titles(ui);
                 }
             });
         },
@@ -1148,6 +1178,61 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn menu_categories_stay_visible_in_narrow_windows() {
+        let mut app = crate::CadApp::new(Session::new(), Services::default());
+        app.integrated_titlebar = false;
+        let ctx = egui::Context::default();
+        for width in [336.0, 1300.0, 411.0] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                super::menu_bar(&mut app, ui);
+            });
+            output.textures_delta.clear();
+            for name in super::MENUS {
+                let label = crate::i18n::menu(name);
+                let visible = output.shapes.iter().any(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else { return false };
+                    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                    text.galley.job.text == label && shape.clip_rect.intersect(screen).contains_rect(bounds)
+                });
+                assert!(visible, "{name} is clipped at width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn account_file_commands_wait_for_the_host_and_leave_the_current_drawing_untouched() {
+        use crate::AccountDrawingRequest as Request;
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.cmdline("circle 4,4 1").unwrap();
+        let uid = app.session.state().unwrap().uid;
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let sent = requests.clone();
+        app.account_drawing = Some(Box::new(move |action| {
+            sent.borrow_mut().push(action);
+            Ok(())
+        }));
+        for (command, params) in [
+            ("new", serde_json::Value::Null),
+            ("open", serde_json::json!({"path":"Drawings/Other.dxf"})),
+            ("qsave", serde_json::Value::Null),
+            ("ui.saveas", serde_json::Value::Null),
+            ("close", serde_json::Value::Null),
+        ] {
+            assert!(super::run_ui_command(&mut app, command, &params).unwrap().is_ok());
+        }
+        assert_eq!(
+            *requests.borrow(),
+            [Request::New, Request::Open(Some("Drawings/Other.dxf".into())), Request::Save, Request::SaveAs, Request::Close]
+        );
+        let drawing = app.session.state().unwrap();
+        assert_eq!(drawing.uid, uid);
+        assert!(drawing.is_dirty() && drawing.path.is_none());
+    }
+
     use std::cell::RefCell;
     use std::rc::Rc;
 

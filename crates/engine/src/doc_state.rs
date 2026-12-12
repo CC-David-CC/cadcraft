@@ -27,6 +27,7 @@ pub struct DocState {
     pub path: Option<String>,
     pub title: String,
     pub saved: Arc<Drawing>,
+    pub(crate) save_generation: u64,
     pub revision: u64,
     /// How many times the names AutoLISP gave this drawing's INSERTs' ATTRIBs and SEQENDs ended all
     /// at once (#1660): another state of the drawing was shown (Undo, Redo, opening or closing the
@@ -77,6 +78,7 @@ impl DocState {
         let doc = Arc::new(doc);
         DocState {
             saved: doc.clone(),
+            save_generation: 0,
             doc,
             undo: Vec::new(),
             redo: Vec::new(),
