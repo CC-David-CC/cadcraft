@@ -665,36 +665,41 @@ struct Panels<'a> {
     focused_windows: Vec<egui::ViewportId>,
 }
 
+/// Use identical controls for a desktop dock and a compact drawing's bottom panel.
+pub(crate) fn panel_body(app: &mut crate::CadApp, panel: &Panel, ui: &mut egui::Ui) {
+    match panel {
+        // The drawing is its group's `group_view`.
+        Panel::Canvas => {}
+        Panel::ToolSets => crate::palettes::toolsets(app, ui),
+        Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
+        Panel::Layers => {
+            egui::ScrollArea::vertical()
+                .id_salt("dock-layers")
+                .auto_shrink([false, false])
+                .show(ui, |ui| crate::palettes::layers_section(app, ui));
+        }
+        Panel::Properties => {
+            egui::ScrollArea::vertical().id_salt("dock-properties").auto_shrink([false, false]).show(ui, |ui| {
+                crate::shortcut_menus::palette(app, ui, crate::palettes::properties_section, crate::shortcut_menus::properties_entries)
+            });
+        }
+        Panel::ExternalRefs => {
+            egui::ScrollArea::both().id_salt("dock-xrefs").auto_shrink([false, false]).show(ui, |ui| crate::xrefs::section(app, ui));
+        }
+        Panel::Blocks => {
+            egui::ScrollArea::vertical()
+                .id_salt("dock-blocks")
+                .auto_shrink([false, false])
+                .show(ui, |ui| crate::blocks_palette::section(app, ui));
+        }
+    }
+}
+
 impl DockPanels<Panel> for Panels<'_> {
     /// Render `panel`'s existing view; Layers, Properties and External References scroll independently.
     fn body(&mut self, panel: &Panel, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         let app = &mut *self.app;
-        match panel {
-            // The drawing is its group's `group_view`.
-            Panel::Canvas => {}
-            Panel::ToolSets => crate::palettes::toolsets(app, ui),
-            Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
-            Panel::Layers => {
-                egui::ScrollArea::vertical()
-                    .id_salt("dock-layers")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| crate::palettes::layers_section(app, ui));
-            }
-            Panel::Properties => {
-                egui::ScrollArea::vertical().id_salt("dock-properties").auto_shrink([false, false]).show(ui, |ui| {
-                    crate::shortcut_menus::palette(app, ui, crate::palettes::properties_section, crate::shortcut_menus::properties_entries)
-                });
-            }
-            Panel::ExternalRefs => {
-                egui::ScrollArea::both().id_salt("dock-xrefs").auto_shrink([false, false]).show(ui, |ui| crate::xrefs::section(app, ui));
-            }
-            Panel::Blocks => {
-                egui::ScrollArea::vertical()
-                    .id_salt("dock-blocks")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| crate::blocks_palette::section(app, ui));
-            }
-        }
+        panel_body(app, panel, ui);
         let viewport = ui.ctx().viewport_id();
         if viewport != egui::ViewportId::ROOT {
             self.focused_windows.retain(|window| *window != viewport);

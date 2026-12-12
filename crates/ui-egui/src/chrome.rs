@@ -50,12 +50,6 @@ const INTEGRATED_TITLE_BAR: f32 = 38.0;
 /// The width of the toolbar's More button.
 const MORE_WIDTH: f32 = 30.0;
 
-/// Left edge of the window title in a title row starting at `left`, `width` wide: centred, but
-/// never under the traffic lights (a long drawing name in a narrow window slides right instead).
-fn title_left(left: f32, width: f32, text_w: f32) -> f32 {
-    (left + (width - text_w) / 2.0).max(left + MAC_CONTENT_LEFT)
-}
-
 /// Keep narrow editors usable with a finger; native integrated title bars retain their window controls.
 pub(crate) fn compact_drawing(app: &CadApp, ui: &egui::Ui) -> bool {
     !app.integrated_titlebar && ui.ctx().content_rect().width() < 820.0
@@ -63,8 +57,7 @@ pub(crate) fn compact_drawing(app: &CadApp, ui: &egui::Ui) -> bool {
 
 /// The drawing owns its whole width. A requested palette opens below it without changing the saved desktop dock.
 pub(crate) fn drawing_controls(app: &mut CadApp, ui: &mut egui::Ui) {
-    use crate::docking::{Panel, Panels};
-    use craft_ui::docking::DockContent;
+    use crate::docking::Panel;
 
     let t = Tokens::get();
     let frame = egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(5, 3));
@@ -110,7 +103,7 @@ pub(crate) fn drawing_controls(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(panel) = app.compact_panel {
         let height = (ui.available_height() * 0.36).min(230.0);
         egui::Panel::bottom("compact_drawing_panel").exact_size(height).frame(egui::Frame::NONE.fill(t.panel)).show(ui, |ui| {
-            Panels { app, close: None }.body(ui, &panel);
+            crate::docking::panel_body(app, &panel, ui);
         });
     }
 }
