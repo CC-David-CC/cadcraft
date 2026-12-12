@@ -5,6 +5,8 @@
 //! drawing data. The layout follows the familiar CAD desktop: title and tool bar, file tabs,
 //! Tool Sets on the left, the drawing area with its command line, Layers and Properties on the
 //! right, layout tabs and drafting toggles in the status bar.
+// The native GPU callback checks the renderer and its nested image types for Sync.
+#![cfg_attr(not(target_arch = "wasm32"), recursion_limit = "256")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
