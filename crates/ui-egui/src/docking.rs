@@ -673,10 +673,7 @@ pub(crate) fn panel_body(app: &mut crate::CadApp, panel: &Panel, ui: &mut egui::
         Panel::ToolSets => crate::palettes::toolsets(app, ui),
         Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
         Panel::Layers => {
-            egui::ScrollArea::vertical()
-                .id_salt("dock-layers")
-                .auto_shrink([false, false])
-                .show(ui, |ui| crate::palettes::layers_section(app, ui));
+            egui::ScrollArea::vertical().id_salt("dock-layers").auto_shrink([false, false]).show(ui, |ui| crate::palettes::layers_section(app, ui));
         }
         Panel::Properties => {
             egui::ScrollArea::vertical().id_salt("dock-properties").auto_shrink([false, false]).show(ui, |ui| {
@@ -687,10 +684,7 @@ pub(crate) fn panel_body(app: &mut crate::CadApp, panel: &Panel, ui: &mut egui::
             egui::ScrollArea::both().id_salt("dock-xrefs").auto_shrink([false, false]).show(ui, |ui| crate::xrefs::section(app, ui));
         }
         Panel::Blocks => {
-            egui::ScrollArea::vertical()
-                .id_salt("dock-blocks")
-                .auto_shrink([false, false])
-                .show(ui, |ui| crate::blocks_palette::section(app, ui));
+            egui::ScrollArea::vertical().id_salt("dock-blocks").auto_shrink([false, false]).show(ui, |ui| crate::blocks_palette::section(app, ui));
         }
     }
 }

@@ -2049,10 +2049,8 @@ mod compact_drawing_tests {
         let dock = app.ui.docking.clone();
         let layout = |app: &mut CadApp, width| {
             for _ in 0..3 {
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 776.0))),
-                    ..Default::default()
-                };
+                let input =
+                    egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 776.0))), ..Default::default() };
                 let mut output = ctx.run_ui(input, |ui| app.ui(ui));
                 output.textures_delta.clear();
             }

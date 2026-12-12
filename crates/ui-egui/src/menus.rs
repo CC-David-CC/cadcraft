@@ -859,42 +859,39 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
     let compact = crate::chrome::compact_drawing(app, ui);
     let panel = egui::Panel::top("cc_menubar");
     let panel = if compact { panel.resizable(false) } else { panel.exact_size(22.0) };
-    panel.frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
-        ui,
-        |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                let mut show_titles = |ui: &mut egui::Ui| {
-                    // Titles first, so a hovered title can take over before any menu is drawn.
-                    let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
-                    switch_on_hover(ui.ctx(), &titles);
-                    for ((menu, entries), title) in tree.iter().zip(&titles) {
-                        egui::Popup::menu(title).show(|ui| {
-                            if menu == "File" && app.file_providers.enabled() {
-                                let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
-                                if let Some(resource) = resource
-                                    && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
-                                {
-                                    ui.close();
-                                }
+    panel.frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(ui, |ui| {
+        egui::MenuBar::new().ui(ui, |ui| {
+            let mut show_titles = |ui: &mut egui::Ui| {
+                // Titles first, so a hovered title can take over before any menu is drawn.
+                let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
+                switch_on_hover(ui.ctx(), &titles);
+                for ((menu, entries), title) in tree.iter().zip(&titles) {
+                    egui::Popup::menu(title).show(|ui| {
+                        if menu == "File" && app.file_providers.enabled() {
+                            let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
+                            if let Some(resource) = resource
+                                && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
+                            {
+                                ui.close();
                             }
-                            for e in entries {
-                                entry_ui(ui, e, &mut clicked);
-                            }
-                        });
-                    }
-                };
-                if compact {
-                    ui.spacing_mut().interact_size.y = 32.0;
-                    let rows = ui.horizontal_wrapped(show_titles).response;
-                    if rows.rect.bottom() > ui.clip_rect().bottom() {
-                        ui.ctx().request_discard("Fit compact menu rows");
-                    }
-                } else {
-                    show_titles(ui);
+                        }
+                        for e in entries {
+                            entry_ui(ui, e, &mut clicked);
+                        }
+                    });
                 }
-            });
-        },
-    );
+            };
+            if compact {
+                ui.spacing_mut().interact_size.y = 32.0;
+                let rows = ui.horizontal_wrapped(show_titles).response;
+                if rows.rect.bottom() > ui.clip_rect().bottom() {
+                    ui.ctx().request_discard("Fit compact menu rows");
+                }
+            } else {
+                show_titles(ui);
+            }
+        });
+    });
     if let Some(id) = clicked {
         activate(app, &id);
     }
