@@ -1131,6 +1131,7 @@ pub struct PreparedAccountSave {
     snapshot: Arc<Drawing>,
     destination: String,
     binary: bool,
+    notes: Vec<String>,
 }
 
 const ACCOUNT_DRAWING_BYTES: usize = 128 << 20;
@@ -1158,7 +1159,7 @@ impl Session {
             return Err(bad("save", "The drawing contains entities that this DXF version cannot preserve."));
         }
         let options = SaveAs { binary: state.binary_dxf, ..SaveAs::default() };
-        let bytes = write_bytes(self, "save", path, &options)?;
+        let (bytes, notes) = write_bytes(self, "save", path, &options)?;
         if bytes.len() > ACCOUNT_DRAWING_BYTES {
             return Err(bad("save", "The drawing exceeds the WebOS account file size limit."));
         }
@@ -1172,6 +1173,7 @@ impl Session {
                 snapshot: state.drawing().clone(),
                 destination: path.to_owned(),
                 binary: options.binary,
+                notes,
             },
             bytes,
         ))
@@ -1193,8 +1195,13 @@ impl Session {
         state.title = file_name(&save.destination);
         state.path = Some(save.destination);
         state.binary_dxf = save.binary;
+        // Account revisions are confirmed by Storage, not by a local file stamp.
+        state.disk = None;
         if current {
             state.end_undo_group();
+        }
+        for note in save.notes {
+            self.echo(note);
         }
         Ok(())
     }
@@ -1222,7 +1229,7 @@ impl Session {
         if !file.drawing.skipped_records.is_empty() {
             return Err(bad("open", "CADCraft could not read all drawing records. Open a repaired DXF for account editing."));
         }
-        let index = add_read(self, file.drawing, file.binary_dxf, &file.name, path.map(str::to_owned));
+        let index = add_read(self, file.drawing, file.binary_dxf, &file.name, path.map(str::to_owned), None);
         if recover {
             let state = self.state_mut()?;
             state.saved = Arc::new((*state.doc).clone());
