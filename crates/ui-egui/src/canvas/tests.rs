@@ -762,3 +762,82 @@ fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
     let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
 }
+
+fn hosted_panel(saved: Option<(Vec2, f64)>) -> CadApp {
+    let mut session = cadcraft_engine::Session::new();
+    session.execute("line", &serde_json::json!({"points":[[0,0],[12,0],[12,8],[0,8],[0,0]]})).unwrap();
+    session.cmdline("circle 6,4 1").unwrap();
+    if let Some((center, height)) = saved {
+        session.doc_mut().unwrap().header.set_saved_view(center, height);
+    }
+    let path = "Panel.dxf";
+    let bytes = cadcraft_io::write(session.doc().unwrap(), path).unwrap();
+    let mut reopened = cadcraft_engine::Session::account_drawing();
+    reopened.open_drawing(cadcraft_io::read(&bytes, path).unwrap(), path, Some(path.into()));
+    let mut app = CadApp::new(reopened, crate::Services::default());
+    app.account_drawing = Some(Box::new(|_| Ok(())));
+    app
+}
+
+#[test]
+fn hosted_dxf_stays_inside_the_drawing_area_on_reopen_tile_and_restore() {
+    let mut app = hosted_panel(None);
+    let original = app.session.state().unwrap().doc.clone();
+    let mut views = Vec::new();
+    for size in [vec2(844.0, 742.0), vec2(680.0, 673.0), vec2(844.0, 742.0)] {
+        let rect = Rect::from_min_size(Pos2::ZERO, size);
+        set_drawing_area(&mut app, rect, false);
+        let st = app.session.state().unwrap();
+        let view = st.view();
+        let xf = Xf { rect, center: view.center, scale: f64::from(size.y) / view.height, twist: view.twist };
+        for corner in [Vec2::ZERO, Vec2::new(12.0, 0.0), Vec2::new(0.0, 8.0), Vec2::new(12.0, 8.0)] {
+            assert!(rect.shrink(1.0).contains(xf.to_screen(corner)));
+        }
+        assert!(!st.is_dirty() && st.view_history.is_empty());
+        views.push(view);
+    }
+    assert_eq!(views[0], views[2]);
+    assert!(std::sync::Arc::ptr_eq(&original, &app.session.state().unwrap().doc));
+}
+
+#[test]
+fn hosted_dxf_respects_detail_views_pan_and_edits() {
+    let full = Rect::from_min_size(Pos2::ZERO, vec2(844.0, 742.0));
+    let tile = Rect::from_min_size(Pos2::ZERO, vec2(680.0, 673.0));
+    for detail in [(Vec2::new(6.0, 4.0), 2.0), (Vec2::new(2.0, 1.0), 8.8)] {
+        let mut app = hosted_panel(Some(detail));
+        let initial = app.session.state().unwrap().view();
+        assert_eq!((initial.center, initial.height), detail);
+        set_drawing_area(&mut app, full, false);
+        set_drawing_area(&mut app, tile, false);
+        assert_eq!(initial, app.session.state().unwrap().view());
+    }
+    for edit in [false, true] {
+        let mut app = hosted_panel(None);
+        set_drawing_area(&mut app, full, false);
+        if edit {
+            app.session.cmdline("circle 1,1 0.5").unwrap();
+        } else {
+            let st = app.session.state_mut().unwrap();
+            let mut view = st.view();
+            view.center.x += 1.0;
+            st.set_view_quiet(view);
+        }
+        let chosen = app.session.state().unwrap().view();
+        set_drawing_area(&mut app, tile, false);
+        assert_eq!(chosen, app.session.state().unwrap().view());
+    }
+}
+
+#[test]
+fn hosted_dxf_fit_does_not_override_native_or_multiple_model_viewports() {
+    for hosted in [false, true] {
+        let mut app = hosted_panel(None);
+        if !hosted {
+            app.account_drawing = None;
+        }
+        let initial = app.session.state().unwrap().view();
+        set_drawing_area(&mut app, Rect::from_min_size(Pos2::ZERO, vec2(500.0, 700.0)), hosted);
+        assert_eq!(app.session.state().unwrap().view(), initial);
+    }
+}

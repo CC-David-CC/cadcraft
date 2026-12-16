@@ -188,6 +188,7 @@ pub struct CanvasState {
     pub(crate) esc_used: bool,
     /// Zoom to extents once the canvas size is known (after opening a drawing).
     pub zoom_pending: bool,
+    opening_fit: Option<OpeningFit>,
     pub build_ms: f64,
     pub draw_ms: f64,
     hover_at: Option<Pos2>,
@@ -1015,6 +1016,55 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
+/// A hosted DXF opens before the desktop knows the size of its drawing area. Keep the
+/// original fit as the reference so repeated resizes don't accumulate zoom or history.
+struct OpeningFit {
+    uid: u64,
+    revision: u64,
+    applied: cadcraft_engine::View,
+    height: f64,
+    width: f64,
+}
+
+fn opening_fit(app: &CadApp) -> Option<OpeningFit> {
+    let st = app.session.try_state()?;
+    let view = st.view();
+    let ext = st.doc.extents(&cadcraft_doc::Space::Model);
+    let (center, width, height) = cadcraft_engine::View::twisted_box_whole(ext, view.twist)?;
+    // Match only the whole-drawing fallback from dxf_write::layout::vport_table or
+    // Session::open_drawing. A saved detail or an off-centre view must stay as authored.
+    let (w, h) = app.session.viewport_px;
+    let aspect = if st.doc.header.saved_view().is_some() { 1.6 } else { w / h.max(1.0) };
+    let expected = (height.max(width / aspect) * 1.1).max(1e-6);
+    let tolerance = view.height * 1e-8;
+    if !expected.is_finite() || center.dist(view.center) > tolerance || (expected - view.height).abs() > tolerance {
+        return None;
+    }
+    Some(OpeningFit { uid: st.uid, revision: st.revision, applied: view, height: view.height, width: width * 1.1 })
+}
+
+fn set_drawing_area(app: &mut CadApp, rect: Rect, tiled: bool) {
+    if app.canvas.rect.is_none() && app.account_drawing.is_some() && !tiled {
+        app.canvas.opening_fit = opening_fit(app);
+    }
+    app.canvas.rect = Some(rect);
+    let width = f64::from(rect.width()).max(1.0);
+    let height = f64::from(rect.height()).max(1.0);
+    app.session.viewport_px = (width, height);
+    let Some(fit) = &mut app.canvas.opening_fit else { return };
+    let Some(st) = app.session.try_state_mut() else { return };
+    // Stop following window size as soon as the user navigates, edits or switches space.
+    if tiled || st.space != cadcraft_doc::Space::Model || st.uid != fit.uid || st.revision != fit.revision || st.view() != fit.applied {
+        app.canvas.opening_fit = None;
+        return;
+    }
+    let next = fit.height.max(fit.width / width * height);
+    if next.is_finite() && next != fit.applied.height {
+        fit.applied.height = next;
+        st.set_view_quiet(fit.applied);
+    }
+}
+
 /// Draw the drawing area and handle its input (zoom and pan, picking, the crosshair) for this
 /// frame.
 ///
@@ -1034,8 +1084,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     focus_on_press(&resp);
     settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
-    app.canvas.rect = Some(rect);
-    app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
+    set_drawing_area(app, rect, !tiles.is_empty());
     if app.canvas.zoom_pending {
         app.canvas.zoom_pending = false;
         let _ = app.session.zoom_extents();

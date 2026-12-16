@@ -70,6 +70,14 @@
   <a href="#license-and-credits">License and credits</a>
 </p>
 
+## CADCraft in WebOS
+
+Open a DXF from Files. A drawing saved with the standard full view fits the available canvas, even when you tile the window beside Files. Zoom or pan to inspect a detail. Resizing then keeps your chosen view. A drawing saved with a custom close-up keeps that view when opened.
+
+A guest Chromium preview on December 16, 2026 passed with **NVIDIA RTX PRO 6000** hardware and **SwiftShader** software rendering. In each run we drew a panel with a circular opening, saved it within 26 seconds of launch, reopened the DXF through Files, tiled and maximized it, saved a copy and checked the line endpoints and circle. We also checked the zoom level after resizing and reopened a separate drawing saved with a close-up. Guest files are temporary. Download important work before leaving the tab.
+
+These checks cover a simple model-space drawing. Large drawings, touch input, signed-in storage and browser agent controls still need separate review. To run the focused regression tests, use `cargo test --locked -p cadcraft-ui-egui --lib hosted_dxf`.
+
 ## Screenshots
 
 <table>
