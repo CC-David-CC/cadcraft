@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use cadcraft_engine::{Session, cmd::file::PreparedAccountSave};
 use cadcraft_ui_egui::{AccountDrawingFn, AccountDrawingRequest, CadApp};
 use serde_json::{Value, json};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast as _, JsValue};
 
 use crate::account_port::{AccountPort, field, string};
 
@@ -120,6 +120,12 @@ impl AccountView {
             "session" => self.session(app, packet, id),
             "dialog-result" => self.dialog_result(app, packet, id),
             "operation" => self.operation(app, packet, id),
+            "live-command" => {
+                let result = self.live_command(app, packet);
+                // The host advances its offer only after seeing this exact state.
+                self.publish_state(app)?;
+                self.port.publish("live-result", json!({"requestId":id,"result":result,"projectState":self.state(app)}), None)
+            }
             _ => Ok(()),
         }
     }
@@ -260,6 +266,36 @@ impl AccountView {
             "message":if accepted {""} else {"The CADCraft project changed after close review."}}),
             None,
         )
+    }
+
+    fn live_command(&self, app: &mut CadApp, packet: &JsValue) -> Option<Value> {
+        if self.busy() || self.suspended() || self.action.try_borrow().ok()?.is_some() || Self::unfinished(app) || !Self::targets(app, packet) {
+            return None;
+        }
+        let d = app.session.state().ok()?;
+        let path = field(packet, "path");
+        if (if path.is_null() { None } else { Some(path.as_string()?) }) != d.path {
+            return None;
+        }
+        let id = bounded(packet, "command", 32)?;
+        let args: Value = serde_json::from_str(&bounded(packet, "args", 1024)?).ok()?;
+        let command = crate::live_drawing::command(d, &id, &args)?;
+        let revision = d.revision;
+        // A message may sit in the frame's inbox past Stop or a human edit.
+        // Consume the host's one-use check on this stack, immediately before
+        // the native command. There is no await or queue between the two.
+        let gate = field(web_sys::window()?.as_ref(), "__webosCadCommit").dyn_into::<js_sys::Function>().ok()?;
+        if !gate.call1(&JsValue::UNDEFINED, packet).ok()?.as_bool()? {
+            return None;
+        }
+        if command != "inspect" {
+            app.run(command, if id == "cad-history" { json!({}) } else { args }).ok()?;
+        }
+        let after = app.session.state().ok()?;
+        if !matches!(command, "inspect" | "zoom.extents") && after.revision == revision {
+            return None;
+        }
+        Some(crate::live_drawing::describe(after))
     }
 
     fn operation(&self, app: &mut CadApp, packet: &JsValue, id: String) -> Result<(), String> {

@@ -219,7 +219,10 @@ impl Transport {
         let kind = string(&packet, "type");
         let request = match kind.as_deref().and_then(|kind| kind.strip_prefix(PREFIX)) {
             Some("start") => ("start".into(), String::new()),
-            Some(kind @ ("recovery-capture" | "autosave" | "session-save" | "save-result" | "session" | "operation" | "dialog-result")) => {
+            Some(
+                kind
+                @ ("recovery-capture" | "autosave" | "session-save" | "save-result" | "session" | "operation" | "live-command" | "dialog-result"),
+            ) => {
                 if let Some(ctx) = self.ctx.borrow().as_ref()
                     && let Ok(mut inbox) = self.inbox.try_borrow_mut()
                     && inbox.len() < 32

@@ -24,6 +24,8 @@ mod file_providers;
 mod host;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod live_drawing;
+#[cfg(any(target_arch = "wasm32", test))]
 mod panel_layout;
 
 #[cfg(target_arch = "wasm32")]
