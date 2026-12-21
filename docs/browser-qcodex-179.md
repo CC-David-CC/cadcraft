@@ -1,6 +1,16 @@
 # CADCraft in WebOS and browser QCodex 0.179
 
-**20 December 2026 · Isolated review.** CADCraft is the default DXF editor in Files. Its five MCP functions belong to the wider 274-function review. The 28 app functions offered by the signed browser on ksu.codes in release `e0108600` exclude `mcp__cadcraft`.
+**21 December 2026 · Available on [ksu.codes](https://ksu.codes/).** Ask browser QCodex for CADCraft by name. The browser provides five CADCraft functions. A request that names a DXF can also offer the other editor’s tools. Each editor keeps its own connection. Choose **Open** in Files. CADCraft is the default editor for DXF.
+
+## Signed test with a saved DXF
+
+ARM64 QCodex 0.179.0 used Qwen4 on R730 and viewer `68b3a3382c01`. One ordinary-language request created a metric drawing, fitted the view and saved it to Files. Inspections showed two objects, one after undo, then two after redo. This took 268 seconds and 11,979 CC across 12 requests, including the chat title.
+
+We downloaded the 16,935-byte file, checked the DXF independently and opened it from Files in a fresh browser without a model call. The drawing used millimetres. It contained one closed 80 × 50 rectangle and a circle of radius 10 centred at (50, 35). The downloaded bytes matched after close.
+
+A separate chat used `mcp__cadcraft__open` and `mcp__cadcraft__inspect_drawing`. We specified the two tool names for this check. QCodex reported both shapes and their dimensions correctly. The file was byte-identical after inspection. The turn took 93 seconds and 4,057 CC across 4 requests. Times describe individual browser turns.
+
+An earlier natural-language reopen used `mcp__files__open_document`. Files refused the relative path. QCodex retried with `/workspace/Documents/…`, opened the correct drawing and called CADCraft to inspect it. The tool returned the right geometry. Use a workspace path with Files and a path like `Documents/Panel.dxf` with the CADCraft tool.
 
 ## Make a measured drawing
 
@@ -15,7 +25,7 @@ In the command line the second corner can be relative, such as `@80,50` from (10
 
 > In CADCraft make a new drawing in millimetres. Draw a rectangle from (10, 10) to (90, 60) and a circle of radius 10 at (50, 35). Undo and redo the circle, fit the view and save a new Documents/Panel.dxf. Leave any existing file alone. Reopen and check the shapes.
 
-The browser selects [five definitions](https://github.com/CC-David-CC/webos-qcodex/blob/de18716d6ec49d66dcc00c91184d7ac40e89d58c1914970efd3f06015f979597/cadcraft-tools.json) from the [native registry](../crates/mcp/src/tools.rs) under `mcp__cadcraft`. OpenCADStudio uses its own namespace and editor link.
+The browser selects [five definitions](https://github.com/CC-David-CC/webos-qcodex/blob/1e02122944d0be52568eac90230e95078f833d7c6c116ea99db30b36ea5e180b/cadcraft-tools.json) from the [native registry](../crates/mcp/src/tools.rs) under `mcp__cadcraft`. OpenCADStudio uses its own namespace and editor link.
 
 | Function | Browser behavior |
 | --- | --- |
@@ -29,10 +39,12 @@ Inspect again after a person edits the drawing. Agent undo and redo apply only t
 
 ## Who owns this integration
 
-WebOS kept the [CADCraft engine](../apps/cadcraft-web/src/account.rs) at `2877c11c` on `webos/qcodex-cad`. The 0.179 work lives in WebOS’s [numeric controls](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/assembly/viewer/cadcraft-dimensions.mjs) and [drawing adapter](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/assembly/viewer/cadcraft-live.mjs), Desktop window handling and the [QCodex CAD adapter](https://github.com/CC-David-CC/webos-qcodex/blob/de18716d6ec49d66dcc00c91184d7ac40e89d58c1914970efd3f06015f979597/cadcraft-mcp.mjs). Build with Rust, the `wasm32-unknown-unknown` target, Trunk and [packaging/web/package.sh](../packaging/web/package.sh). The viewer uses `--cadcraft-site`. Rebuild cleanly and verify the package before rollout. The earlier receipt had a stale total size and the binary contained build paths.
+WebOS kept the [CADCraft engine](../apps/cadcraft-web/src/account.rs) at `2877c11c` on `webos/qcodex-cad`. The 0.179 work lives in WebOS’s [numeric controls](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/assembly/viewer/cadcraft-dimensions.mjs) and [drawing adapter](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/assembly/viewer/cadcraft-live.mjs), Desktop window handling and the [QCodex CAD adapter](https://github.com/CC-David-CC/webos-qcodex/blob/1e02122944d0be52568eac90230e95078f833d7c6c116ea99db30b36ea5e180b/cadcraft-mcp.mjs). Build with Rust, the `wasm32-unknown-unknown` target, Trunk and [packaging/web/package.sh](../packaging/web/package.sh). The viewer uses `--cadcraft-site`. Rebuild cleanly and verify the package before rollout. The earlier receipt had a stale total size and the binary contained build paths.
 
 ## Evidence and gaps
 
 [December 20 Chromium tests](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/docs/browser-qcodex-179-review.md#cadcraft-measured-drawings) used SwiftShader at 1360 px and 390 px with touch emulation. Keyboard, touch and scripted operations produced the same 16,935-byte DXF. Independent inspection confirmed millimetres and geometry. A copy kept a user-added circle and a stale save was refused after a same-byte replacement.
 
-The [December 16 guest preview](../README.md#cadcraft-in-webos) covered manual drawing, resize and reopen on NVIDIA RTX PRO 6000 and SwiftShader. Hardware verification of the new MCP workflow, large drawings, physical phone keyboards, signed ARM64 language requests, persistent account storage and billing remain open.
+The [December 16 guest preview](../README.md#cadcraft-in-webos) covered manual drawing, resize and reopen on NVIDIA RTX PRO 6000 and SwiftShader. The signed checks above used Chromium with hardware rendering. Large drawings and physical phone keyboards remain open.
+
+A separate build from the same engine pin used a remapped build path and Binaryen 133. Its 34,952,438 bytes of assets produced the same 16,935-byte DXF in an isolated browser test. The signed site still used the earlier 56,645,929-byte package. Its per-file hashes matched. Its old summary understated the size by 620,608 bytes. Sum the files before relying on that field.

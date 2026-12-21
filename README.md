@@ -72,7 +72,7 @@
 
 ## CADCraft in WebOS
 
-[Draw and reopen a measured DXF with browser QCodex 0.179](docs/browser-qcodex-179.md) covers the December 20 touch checks, five tools in review and the remaining release work.
+[Draw and reopen a measured DXF with browser QCodex 0.179](docs/browser-qcodex-179.md) covers the five browser tools, millimetre settings and verified DXF files.
 
 Open a DXF from Files. A drawing saved with the standard full view fits the available canvas, even when you tile the window beside Files. Zoom or pan to inspect a detail. Resizing then keeps your chosen view. A drawing saved with a custom close-up keeps that view when opened.
 
