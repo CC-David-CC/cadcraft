@@ -28,12 +28,19 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
             app.ui.dialog = Some("publish".into());
             Ok(Value::Null)
         }
-        "pdfimport" | "pdfi" => app
-            .pick_then(Pick::Pdf, |app, path| {
+        "pdfimport" | "pdfi" => {
+            if let Some(pick) = &app.pick_pdf_upload {
+                let target = PdfTarget::current(app)?;
+                target.check(app)?;
+                pick(target);
+                return Ok(Value::Null);
+            }
+            app.pick_then(Pick::Pdf, |app, path| {
                 import_pdf_window(app, path);
                 Ok(Value::Null)
             })
-            .unwrap_or_else(|| no_picker(app, "PDFIMPORT", r#"pdfimport {"path": "plan.pdf", "page": 1}"#)),
+            .unwrap_or_else(|| no_picker(app, "PDFIMPORT", r#"pdfimport {"path": "plan.pdf", "page": 1}"#))
+        }
         _ => app
             .pick_then(Pick::Save(format!("{stem}.svg")), |app, path| {
                 if cadcraft_doc::Format::from_path(&path) == Some(cadcraft_doc::Format::Svg) {
@@ -47,11 +54,20 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
     }
 }
 
+/// The drawing and edit that asked for a PDF. The browser can finish reading after a switch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PdfTarget {
+    uid: u64,
+    revision: u64,
+}
+
 /// A chosen PDF and the editable content requested from its page.
-struct PdfImport {
+pub(crate) struct PdfImport {
     /// The drawing the window was opened for; the page goes there even if another is shown now.
     doc: Option<u64>,
     path: String,
+    /// For a browser upload the name is for display only. No local file path is available.
+    upload: Option<(PdfTarget, Vec<u8>)>,
     page: u32,
     scale: f64,
     at: [f64; 2],
@@ -63,34 +79,94 @@ struct PdfImport {
     error: Option<String>,
 }
 
-thread_local! {
-    static PDF_PENDING: std::cell::RefCell<Option<PdfImport>> = const { std::cell::RefCell::new(None) };
+impl PdfTarget {
+    fn current(app: &CadApp) -> Result<Self, String> {
+        let drawing = app.session.state().map_err(|e| e.to_string())?;
+        Ok(Self { uid: drawing.uid, revision: drawing.revision })
+    }
+
+    fn check(self, app: &CadApp) -> Result<(), String> {
+        if Self::current(app)? != self {
+            return Err(crate::tl!("The drawing changed. Choose the PDF again.").to_owned());
+        }
+        if app.session.running.is_some()
+            || app.session.editing_mtext().is_some()
+            || app.shows_modal()
+            || app.pending_pick.is_some()
+            || crate::canvas::command_dialog_up(app)
+        {
+            return Err(crate::tl!("Finish the current command before importing a PDF.").to_owned());
+        }
+        Ok(())
+    }
+
+    /// Show page and scale options without opening a new document or replacing the drawing.
+    pub fn receive(self, app: &mut CadApp, name: String, bytes: Vec<u8>) -> Result<(), String> {
+        self.check(app)?;
+        if app.ui.dialog.is_some() {
+            return Err(crate::tl!("Close the open window before importing a PDF.").to_owned());
+        }
+        if let Some(e) = CadApp::open_size_error(&name, bytes.len() as u64) {
+            return Err(e);
+        }
+        show_pdf(app, name, Some((self, bytes)));
+        Ok(())
+    }
 }
 
-/// Open the Import PDF window for the file `path` and the active drawing.
+/// Open the Import PDF window for a local file and the active drawing.
 pub(crate) fn import_pdf_window(app: &mut CadApp, path: String) {
+    show_pdf(app, path, None);
+}
+
+fn show_pdf(app: &mut CadApp, path: String, upload: Option<(PdfTarget, Vec<u8>)>) {
     let doc = app.session.state().ok().map(|s| s.uid);
-    PDF_PENDING.with(|pending| {
-        *pending.borrow_mut() = Some(PdfImport {
-            doc,
-            path,
-            page: 1,
-            scale: 1.0,
-            at: [0.0, 0.0],
-            password: String::new(),
-            text: true,
-            fills: true,
-            lineweights: true,
-            focus_page: true,
-            error: None,
-        });
+    app.pending_pdf = Some(PdfImport {
+        doc,
+        path,
+        upload,
+        page: 1,
+        scale: 1.0,
+        at: [0.0, 0.0],
+        password: String::new(),
+        text: true,
+        fills: true,
+        lineweights: true,
+        focus_page: true,
+        error: None,
     });
     app.ui.dialog = Some("pdfimport".into());
 }
 
+impl PdfImport {
+    fn import(&self, app: &mut CadApp) -> Result<Value, String> {
+        let mut params =
+            json!({ "page": self.page, "scale": self.scale, "at": self.at, "text": self.text, "fills": self.fills, "lineweights": self.lineweights });
+        if !self.password.is_empty() {
+            params["password"] = json!(self.password);
+        }
+        if let Some((target, bytes)) = &self.upload {
+            target.check(app)?;
+            params["name"] = json!(self.path);
+            params["data"] = Value::String(cadcraft_engine::cmd::file::base64_encode(bytes));
+        } else {
+            params["path"] = json!(self.path);
+            let Some(index) = self.doc.and_then(|uid| app.session.docs.iter().position(|d| d.uid == uid)) else {
+                return Err(crate::tl!("The drawing this window was opened for is closed; nothing was imported.").to_string());
+            };
+            if index != app.session.active {
+                app.run("document.switch", json!({ "index": index }))?;
+            }
+        }
+        let result = app.run("pdfimport", params)?;
+        app.ui.start_tab = false;
+        Ok(result)
+    }
+}
+
 /// Show page and content options before adding the selected PDF page to the drawing.
 pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    let Some(mut state) = PDF_PENDING.with(|pending| pending.borrow_mut().take()) else {
+    let Some(mut state) = app.pending_pdf.take() else {
         *open = false;
         return;
     };
@@ -141,17 +217,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         cancel = true;
     }
     if import {
-        let mut params = json!({ "path": state.path, "page": state.page, "scale": state.scale, "at": state.at, "text": state.text, "fills": state.fills, "lineweights": state.lineweights });
-        if !state.password.is_empty() {
-            params["password"] = json!(state.password);
-        }
-        let index = state.doc.and_then(|uid| app.session.docs.iter().position(|d| d.uid == uid));
-        let result = match index {
-            None => Err(crate::tl!("The drawing this window was opened for is closed; nothing was imported.").to_string()),
-            Some(i) if i != app.session.active => app.run("document.switch", json!({ "index": i })).and_then(|_| app.run("pdfimport", params)),
-            Some(_) => app.run("pdfimport", params),
-        };
-        match result {
+        match state.import(app) {
             Ok(_) => *open = false,
             Err(error) => state.error = Some(error),
         }
@@ -160,7 +226,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
     }
     if *open {
-        PDF_PENDING.with(|pending| *pending.borrow_mut() = Some(state));
+        app.pending_pdf = Some(state);
     }
 }
 
@@ -625,6 +691,62 @@ mod tests {
             ..Services::default()
         };
         (CadApp::new(Session::new(), services), asked, answer)
+    }
+
+    #[test]
+    fn pdfimport_in_an_account_window_asks_for_a_pdf_and_keeps_the_drawing() {
+        let mut session = Session::account_drawing();
+        session.new_drawing(true);
+        let mut app = CadApp::new(session, Services { no_file_system: true, ..Services::default() });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let log = asked.clone();
+        app.pick_pdf_upload = Some(Box::new(move |target| log.borrow_mut().push(target)));
+        let before = uid(&app);
+        app.start("pdfimport");
+        assert_eq!(asked.borrow().len(), 1, "Import PDF must open a picker even without an Open picker");
+        assert_eq!(asked.borrow()[0].uid, before);
+        // A cancelled pick creates no document or dialog. The command alias asks again.
+        app.cmdline("pdfi");
+        assert_eq!(asked.borrow().len(), 2);
+        assert_eq!(uid(&app), before);
+        assert!(!app.session.state().unwrap().is_dirty());
+        assert!(app.ui.dialog.is_none());
+    }
+
+    #[test]
+    fn a_pdf_upload_never_follows_a_switch_or_overwrites_an_edit() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let target = super::PdfTarget::current(&app).unwrap();
+        app.session.new_drawing(true);
+        let second = uid(&app);
+        assert!(target.receive(&mut app, "a.pdf".into(), vec![1]).is_err());
+        assert_eq!(uid(&app), second);
+        assert!(app.ui.dialog.is_none());
+        let target = super::PdfTarget::current(&app).unwrap();
+        target.receive(&mut app, "b.pdf".into(), vec![2]).unwrap();
+        let pending = app.pending_pdf.take().unwrap();
+        app.run("line", json!({"points":[[0, 0], [10, 0]]})).unwrap();
+        let after = super::PdfTarget::current(&app).unwrap();
+        let error = pending.import(&mut app).unwrap_err();
+        assert!(error.contains("drawing changed"), "{error}");
+        assert!(super::PdfTarget::current(&app).unwrap() == after);
+        assert!(target.receive(&mut app, "b.pdf".into(), vec![2]).is_err());
+    }
+
+    #[test]
+    fn a_browser_pdf_is_read_from_the_selection_and_never_from_its_name() {
+        let mut session = Session::account_drawing();
+        session.new_drawing(true);
+        let mut app = CadApp::new(session, Services::default());
+        let target = super::PdfTarget::current(&app).unwrap();
+        target.receive(&mut app, "drawing.pdf".into(), b"not a pdf".to_vec()).unwrap();
+        assert_eq!(app.ui.dialog.as_deref(), Some("pdfimport"));
+        assert!(target.receive(&mut app, "different.pdf".into(), vec![1]).is_err());
+        let pending = app.pending_pdf.take().unwrap();
+        let error = pending.import(&mut app).unwrap_err();
+        assert!(error.contains("not a PDF file"), "{error}");
+        assert_eq!(app.session.docs.len(), 1);
+        assert!(super::PdfTarget::current(&app).unwrap() == target);
     }
 
     /// IMPORT PDF asks for the PDF picker (PDF files first) while IMPORT keeps the Open picker, on

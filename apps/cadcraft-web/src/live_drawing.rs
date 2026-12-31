@@ -58,6 +58,7 @@ mod tests {
     use cadcraft_engine::Session;
     #[test]
     fn native_history_and_file() -> Result<(), Box<dyn std::error::Error>> {
+        crate::install_test_io();
         let mut s = Session::account_drawing();
         s.new_drawing(true);
         for (id, mut args, count) in [

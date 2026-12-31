@@ -384,6 +384,8 @@ pub struct CadApp {
     /// Disabled until an explicit same-origin web host registers a provider.
     pub file_providers: file_providers::Host,
     pub account_drawing: Option<AccountDrawingFn>,
+    /// A browser picker delivers the selected PDF bytes for this drawing in a later frame.
+    pub pick_pdf_upload: Option<Box<dyn Fn(exchange::PdfTarget)>>,
     pub canvas: canvas::CanvasState,
     /// Optional palette below the canvas in the narrow drawing workspace.
     compact_panel: Option<docking::Panel>,
@@ -525,6 +527,8 @@ pub struct CadApp {
     pub wblock: wblock::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
+    /// Keep a selected PDF in the window that requested it, outside persistent UI state.
+    pending_pdf: Option<exchange::PdfImport>,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
@@ -587,6 +591,7 @@ impl CadApp {
             services,
             file_providers: file_providers::Host::default(),
             account_drawing: None,
+            pick_pdf_upload: None,
             canvas: canvas::CanvasState::default(),
             compact_panel: None,
             spacemouse: spacemouse::State::default(),
@@ -660,6 +665,7 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,
+            pending_pdf: None,
             attdef: attdefdlg::State::default(),
         }
     }
@@ -1567,6 +1573,11 @@ impl CadApp {
         self.drain_control(ctx);
         self.finish_pick(ctx);
         self.finish_opening();
+        // A dialog can be dismissed by the host or replaced without another UI pass.
+        // Release any selected PDF and password as soon as its window is gone.
+        if self.ui.dialog.as_deref() != Some("pdfimport") {
+            self.pending_pdf = None;
+        }
         // Finishing an open switches to the new drawing.
         capture::note_identity(self, ctx);
         capture::drain(self, ctx);

@@ -3,6 +3,9 @@
 //! the page) is read in the background and handed to the app on its next frame, which opens it
 //! with OPEN `{data, name}` ([`CadApp::open_bytes`]).
 //!
+//! Import PDF is a separate action. It only accepts a single file and passes its contents to
+//! the current drawing's PDF options. In an account window no general Open action is available.
+//!
 //! SHX fonts (text fonts, big fonts, shape files) chosen or dropped with a drawing are the web
 //! build's font folder: they are registered with the font table
 //! ([`cadcraft_fonts::shx::register`]) under their file name, so the styles and linetypes that
@@ -11,11 +14,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use cadcraft_ui_egui::CadApp;
+use cadcraft_ui_egui::{CadApp, exchange::PdfTarget};
 use wasm_bindgen::JsCast as _;
 use web_sys::js_sys;
 
-/// The hidden file input (one at a time; a cancelled pick leaves it until the next one).
+/// One hidden file input at a time. Older browsers may leave it behind on cancel.
 const INPUT_ID: &str = "cadcraft_open_input";
 /// What the picker offers: the formats OPEN reads, and the SHX fonts drawings name.
 const ACCEPT: &str = ".dxf,.dwg,.pdf,.shx";
@@ -34,6 +37,8 @@ struct File {
     bytes: Vec<u8>,
     /// The page embedding CADCraft sent it under this name and stores it there again on SAVE.
     from_host: bool,
+    /// Only an explicit PDFIMPORT can set this. OPEN and drops keep their own behaviour.
+    pdf: Option<PdfTarget>,
 }
 
 /// Files read in the background, waiting for the app's next frame.
@@ -53,12 +58,19 @@ impl Inbox {
     /// Show the browser's file picker and return at once. A chosen file arrives through
     /// [`Self::drain`]; cancelling the picker does nothing.
     pub fn pick(&self) {
-        if let Err(e) = self.show_picker() {
+        if let Err(e) = self.show_picker(None) {
             self.push(Err(format!("Open: the browser's file picker is not available ({e})")));
         }
     }
 
-    fn show_picker(&self) -> Result<(), String> {
+    /// Pick one local PDF as input for an edit, never as the account's backing file.
+    pub fn pick_pdf(&self, target: PdfTarget) {
+        if let Err(e) = self.show_picker(Some(target)) {
+            self.push(Err(format!("Import PDF: the browser's file picker is not available ({e})")));
+        }
+    }
+
+    fn show_picker(&self, pdf: Option<PdfTarget>) -> Result<(), String> {
         let document = web_sys::window().and_then(|w| w.document()).ok_or("no browser document")?;
         let body = document.body().ok_or("the page has no body")?;
         if let Some(old) = document.get_element_by_id(INPUT_ID) {
@@ -70,18 +82,23 @@ impl Inbox {
             .dyn_into::<web_sys::HtmlInputElement>()
             .map_err(|_| "could not create a file input".to_string())?;
         input.set_type("file");
-        input.set_accept(ACCEPT);
+        input.set_accept(if pdf.is_some() { ".pdf,application/pdf" } else { ACCEPT });
         // A drawing and the fonts it uses can be chosen together.
-        input.set_multiple(true);
+        input.set_multiple(pdf.is_none());
         input.set_id(INPUT_ID);
         input.set_attribute("style", "display:none").map_err(js_error)?;
         let (inbox, chosen) = (self.clone(), input.clone());
-        // Called once, when files were chosen (browsers don't fire `change` on cancel).
+        // The input is new. A cancel event has no files and releases the same callback as change.
         let on_change = wasm_bindgen::closure::Closure::once_into_js(move || {
             if let Some(files) = chosen.files() {
+                if pdf.is_some() && files.length() > 1 {
+                    inbox.push(Err("Choose one PDF to import.".to_string()));
+                    chosen.remove();
+                    return;
+                }
                 for i in 0..files.length().min(MAX_PICKED) {
                     if let Some(file) = files.get(i) {
-                        inbox.read(file);
+                        inbox.read(file, pdf);
                     }
                 }
                 let skipped: Vec<String> = (MAX_PICKED..files.length()).filter_map(|i| files.get(i)).map(|f| f.name()).collect();
@@ -92,6 +109,7 @@ impl Inbox {
             chosen.remove();
         });
         input.set_onchange(Some(on_change.unchecked_ref()));
+        input.add_event_listener_with_callback("cancel", on_change.unchecked_ref()).map_err(js_error)?;
         body.append_child(&input).map_err(js_error)?;
         input.click();
         Ok(())
@@ -102,14 +120,14 @@ impl Inbox {
     pub fn take_dropped(&self, ctx: &egui::Context) {
         for f in ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)) {
             if let Some(file) = f.web_file() {
-                self.read(file.clone());
+                self.read(file.clone(), None);
             }
         }
     }
 
     /// Read `file` in the background; it arrives through [`Self::drain`]. A file too large to
     /// open is refused before it is read.
-    fn read(&self, file: web_sys::File) {
+    fn read(&self, file: web_sys::File, pdf: Option<PdfTarget>) {
         let name = file.name();
         // `File.size` is a whole number of bytes; anything else counts as too large.
         let size = file.size();
@@ -125,7 +143,7 @@ impl Inbox {
         let inbox = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let r = match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                Ok(buf) => Ok(File { name, bytes: js_sys::Uint8Array::new(&buf).to_vec(), from_host: false }),
+                Ok(buf) => Ok(File { name, bytes: js_sys::Uint8Array::new(&buf).to_vec(), from_host: false, pdf }),
                 Err(e) => Err(format!("Open: could not read {name}: {}", js_error(e))),
             };
             inbox.reading.set(inbox.reading.get().saturating_sub(len));
@@ -139,7 +157,7 @@ impl Inbox {
     pub fn receive(&self, name: String, bytes: Vec<u8>, from_host: bool) {
         match CadApp::open_size_error(&name, bytes.len() as u64) {
             Some(e) => self.push(Err(e)),
-            None => self.push(Ok(File { name, bytes, from_host })),
+            None => self.push(Ok(File { name, bytes, from_host, pdf: None })),
         }
     }
 
@@ -159,7 +177,19 @@ impl Inbox {
     /// registered first, so drawings opened with them draw with them. `each` runs after every
     /// file, so a failure can be reported before the next file opens and clears it.
     pub fn drain(&self, app: &mut CadApp, mut each: impl FnMut(&mut CadApp)) {
-        let (fonts, files): (Vec<Upload>, Vec<Upload>) = self.files.take().into_iter().partition(|u| u.as_ref().is_ok_and(|f| is_shx(&f.name)));
+        let uploads = self.files.take();
+        if app.account_drawing.is_some() {
+            for upload in uploads {
+                match upload {
+                    Ok(File { name, bytes, pdf: Some(target), .. }) => show_pdf(app, target, name, bytes),
+                    Ok(_) => app.set_status("Use the WebOS account window to open a drawing."),
+                    Err(error) => app.set_status(error),
+                }
+            }
+            return;
+        }
+        let (fonts, files): (Vec<Upload>, Vec<Upload>) =
+            uploads.into_iter().partition(|u| u.as_ref().is_ok_and(|f| f.pdf.is_none() && is_shx(&f.name)));
         let mut registered = false;
         for File { name, bytes, .. } in fonts.into_iter().flatten() {
             match cadcraft_fonts::shx::register(&name, &bytes) {
@@ -173,8 +203,9 @@ impl Inbox {
         }
         for upload in files {
             match upload {
-                Ok(File { name, bytes, from_host: true }) => app.open_host_bytes(&name, &bytes),
-                Ok(File { name, bytes, from_host: false }) => app.open_bytes(&name, &bytes),
+                Ok(File { name, bytes, pdf: Some(target), .. }) => show_pdf(app, target, name, bytes),
+                Ok(File { name, bytes, from_host: true, .. }) => app.open_host_bytes(&name, &bytes),
+                Ok(File { name, bytes, from_host: false, .. }) => app.open_bytes(&name, &bytes),
                 Err(e) => app.open_failed(e),
             }
             each(app);
@@ -189,4 +220,11 @@ fn is_shx(name: &str) -> bool {
 
 fn js_error(e: wasm_bindgen::JsValue) -> String {
     e.as_string().unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// Send an upload to its original drawing or report why that is no longer safe.
+fn show_pdf(app: &mut CadApp, target: PdfTarget, name: String, bytes: Vec<u8>) {
+    if let Err(error) = target.receive(app, name, bytes) {
+        app.set_status(error);
+    }
 }

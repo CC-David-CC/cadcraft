@@ -67,10 +67,9 @@ mod web {
                 if account.suspended() {
                     return;
                 }
-            } else {
-                let bridge = self.2.as_ref();
-                self.1.drain(&mut self.0, |app| report_open_error(app, bridge));
             }
+            let bridge = self.2.as_ref();
+            self.1.drain(&mut self.0, |app| report_open_error(app, bridge));
             self.0.system_animations = self.3.as_ref().map(|reduced| !reduced.matches());
             self.0.logic(ctx);
             report_open_error(&mut self.0, self.2.as_ref());
@@ -303,9 +302,11 @@ mod web {
                         if !account_host && let Some(prefs) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::PREFS_KEY)) {
                             app.load_prefs(&prefs);
                         }
-                        if !account_host && let Some(layout) = cc.storage.and_then(|s| {
-                            crate::panel_layout::storage_keys(cadcraft_ui_egui::docking::LAYOUT_VERSION).find_map(|key| s.get_string(&key))
-                        }) && let Err(error) = crate::panel_layout::restore(&mut app.ui, &layout)
+                        if !account_host
+                            && let Some(layout) = cc.storage.and_then(|s| {
+                                crate::panel_layout::storage_keys(cadcraft_ui_egui::docking::LAYOUT_VERSION).find_map(|key| s.get_string(&key))
+                            })
+                            && let Err(error) = crate::panel_layout::restore(&mut app.ui, &layout)
                         {
                             log::warn!("panel layout was not restored: {error}");
                         }
@@ -323,6 +324,8 @@ mod web {
                         // No paths on the web: OPEN asks the browser's file picker, which reads the
                         // chosen file in the background (`upload.rs`), so the picker returns none.
                         let inbox = crate::upload::Inbox::new(&cc.egui_ctx);
+                        let pdf = inbox.clone();
+                        app.pick_pdf_upload = Some(Box::new(move |target| pdf.pick_pdf(target)));
                         if !account_host {
                             let picker = inbox.clone();
                             app.services.pick_open = Some(Box::new(move || {
@@ -429,22 +432,26 @@ fn main() {
 }
 
 #[cfg(test)]
+fn install_test_io() {
+    use cadcraft_engine::cmd::file::{IoHooks, set_io};
+
+    set_io(IoHooks {
+        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|error| error.to_string()),
+        write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|error| error.to_string()),
+        plot: None,
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::{document_title, push_title, title_to_send, wants_cpu};
 
     #[test]
     fn a_confirmed_account_save_retains_newer_drafting_edits_and_rejects_stale_receipts() {
-        use cadcraft_engine::{
-            Session,
-            cmd::file::{IoHooks, set_io},
-        };
+        use cadcraft_engine::Session;
         use serde_json::json;
 
-        set_io(IoHooks {
-            read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|error| error.to_string()),
-            write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|error| error.to_string()),
-            plot: None,
-        });
+        super::install_test_io();
         let mut session = Session::new();
         session.cmdline("circle 4,4 1").unwrap();
         let path = "Drawings/Plan.dxf";

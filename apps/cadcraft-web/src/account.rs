@@ -54,7 +54,10 @@ impl AccountView {
     }
 
     fn unfinished(app: &CadApp) -> bool {
-        app.session.running.is_some()
+        // A selected PDF is still waiting for page and scale. A host save or edit
+        // here would operate on the drawing before the import.
+        app.ui.dialog.as_deref() == Some("pdfimport")
+            || app.session.running.is_some()
             || app.session.editing_mtext().is_some()
             || app.session.state().is_ok_and(|drawing| drawing.block_edit.is_some() || drawing.doc.refedit.is_some())
     }
