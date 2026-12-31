@@ -43,6 +43,9 @@ pub struct Remote {
     /// When the current connection was opened: the server closes one that hasn't shown the token
     /// within `MAX_UNAUTHENTICATED_TIME`.
     opened: Option<Instant>,
+    /// Time of the last reply from a linked editor. The window expires an idle connection
+    /// between calls. A new connection must be ready before the client writes the next edit.
+    agent_idle_since: Option<Instant>,
     /// The open window's agent server ([`Remote::signed_in`]): each connection signs in once with
     /// the challenge handshake and this token, which never crosses the wire. `None`: the `--control`
     /// server, which takes the token from its token file on every request.
@@ -162,8 +165,14 @@ impl Remote {
             max_reply: MAX_REPLY_LINE,
             hello_wait: HELLO_WAIT,
             opened: None,
+            agent_idle_since: None,
             handshake: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_idle_window(&mut self) {
+        self.agent_idle_since = Some(Instant::now() - craft_automation::security::IO_TIMEOUT);
     }
 
     /// The per-session token for this port, read (and cached) from the owner-only token file
@@ -217,6 +226,7 @@ impl Remote {
     fn reconnect(&mut self) -> std::io::Result<()> {
         self.conn = None;
         self.authed = false;
+        self.agent_idle_since = None;
         let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("cannot resolve {}", self.addr));
         for sa in self.addr.to_socket_addrs()? {
             match TcpStream::connect_timeout(&sa, Duration::from_millis(800)) {
@@ -314,6 +324,7 @@ impl Remote {
             return Err(refused(signed.get("error").and_then(Value::as_str).unwrap_or("authentication failed")));
         }
         self.authed = true;
+        self.agent_idle_since = Some(Instant::now());
         Ok(())
     }
     /// One sign-in frame (id 0; requests count from 1) and its reply, within [`SIGN_IN_WAIT`].
@@ -430,6 +441,13 @@ impl Remote {
     /// passed the check (#1925), so a long request on a new connection goes after a `ping` with the
     /// token; when the `ping` is refused its reply comes back instead and the request isn't sent.
     fn sign_and_send(&mut self, req: &mut Value) -> Result<String, (std::io::Error, bool)> {
+        // Model inference or a pause by the user can outlast the window's idle timeout.
+        // Leave time to write the next request. Reconnect before sending anything, so a
+        // missing reply to an edit still follows the usual no-replay path in exchange.
+        let refresh_after = craft_automation::security::IO_TIMEOUT.saturating_sub(Duration::from_secs(2));
+        if self.agent_idle_since.is_some_and(|since| since.elapsed() >= refresh_after) {
+            self.conn = None;
+        }
         // The app closes a connection that hasn't shown the token in time; a request written to it
         // then would be lost with its fate unknown, so such a connection is replaced first.
         if !self.authed && self.opened.is_some_and(|t| t.elapsed() + PREAUTH_MARGIN >= crate::control_token::MAX_UNAUTHENTICATED_TIME) {
@@ -456,7 +474,11 @@ impl Remote {
                 return Ok(reply);
             }
         }
-        self.roundtrip(&line)
+        let reply = self.roundtrip(&line)?;
+        if self.handshake.is_some() {
+            self.agent_idle_since = Some(Instant::now());
+        }
+        Ok(reply)
     }
     /// Put the current token (if any) on `req`, replacing the one it carries.
     fn set_token(&mut self, req: &mut Value) {
