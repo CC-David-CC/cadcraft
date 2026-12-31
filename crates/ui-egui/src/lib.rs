@@ -1713,6 +1713,39 @@ impl CadApp {
         }
     }
 
+    // Printed sheets often use nearly black true colours, which do not switch
+    // to white on the default dark canvas like colour 7. Inspect a bounded
+    // prefix of the original PDF layers, including on a reopened DXF. Keep
+    // this view choice out of saved colours, preferences and undo history.
+    fn drawing_canvas(&self) -> theme::Canvas {
+        let mut canvas = self.options.canvas();
+        if canvas.model.is_some() {
+            return canvas;
+        }
+        let Ok(state) = self.session.state() else { return canvas };
+        if state.space != cadcraft_doc::Space::Model {
+            return canvas;
+        }
+        let mut dark_ink = false;
+        for entity in state.doc.model.iter().take(64) {
+            match entity.common.layer.as_str() {
+                "PDF_Geometry" | "PDF_Text" => {}
+                "PDF_Solid Fills" => continue,
+                _ => break,
+            }
+            if let cadcraft_color::Color::True(rgb) = entity.common.color {
+                if rgb.luma() > 0.6 {
+                    return canvas;
+                }
+                dark_ink |= rgb.luma() < 0.35;
+            }
+        }
+        if dark_ink {
+            canvas.model = Some(egui::Color32::WHITE);
+        }
+        canvas
+    }
+
     /// Frame-only work, run from the first real UI pass (never from a hidden logic tick).
     fn ui_frame_begin(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -1737,7 +1770,7 @@ impl CadApp {
         // browser report changes as input); the saved choice itself never changes here.
         let shown = self.ui.theme.resolve(ctx.system_theme());
         theme::set_active(shown);
-        theme::set_canvas(self.options.canvas());
+        theme::set_canvas(self.drawing_canvas());
         let follows_system = self.ui.theme == theme::ThemePref::System;
         if self.shown_theme != Some(shown) || self.shown_follows_system != follows_system {
             theme::apply(ctx, shown, follows_system);
@@ -2275,6 +2308,34 @@ mod tests {
         }
         assert!(!a.session.lisp_running(), "the routine ended");
         assert!(a.agent_input_roots.is_none(), "then the folders are no longer in force");
+    }
+
+    #[test]
+    fn dark_pdf_ink_uses_a_light_canvas_without_altering_ink_or_preferences() -> Result<(), Box<dyn std::error::Error>> {
+        use cadcraft_color::{Color, Rgb};
+        use cadcraft_doc::{Common, EntityKind, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut a = app();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut sheet = |layer: &str, color: Color, custom| -> Result<_, Box<dyn std::error::Error>> {
+            a.session.new_drawing(true);
+            let props = Common { layer: layer.into(), color, ..Common::default() };
+            let edge = EntityKind::Line(Line { a: Vec3::new(0.0, 1.0, 0.0), b: Vec3::new(120.0, 1.0, 0.0) });
+            a.session.doc_mut()?.add(&Space::Model, props, edge)?;
+            a.options.model_background = custom;
+            frame(&mut a, &ctx, Some(egui::Theme::Dark));
+            assert_eq!(a.options.model_background, custom);
+            assert_eq!(a.session.doc()?.model.iter().next().map(|e| e.common.color), Some(color));
+            Ok(Tokens::get().canvas)
+        };
+        let dark = Color::True(Rgb(18, 41, 59));
+        assert_eq!(sheet("PDF_Geometry", dark, None)?, egui::Color32::WHITE);
+        assert_eq!(sheet("PDF_Text", dark, Some(egui::Color32::GRAY))?, egui::Color32::GRAY);
+        assert_eq!(sheet("Detail", dark, None)?, Tokens::DARK.canvas);
+        assert_eq!(sheet("PDF_Text", Color::True(Rgb(234, 240, 245)), None)?, Tokens::DARK.canvas);
+        assert_eq!(sheet("PDF_Geometry", Color::Index(7), None)?, Tokens::DARK.canvas);
+        Ok(())
     }
 
     #[test]

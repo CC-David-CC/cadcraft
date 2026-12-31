@@ -42,7 +42,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pdfimport", "Import PDF...", run_pdfimport)
             .menu(&["File", "Import PDF..."])
             .alias(&["pdfi"])
-            .params("{path | data: base64, name?: \"x.pdf\", page?: 1.. (default 1), password?, at?: [x,y] (default 0,0), scale?: (default 1), text?: true, fills?: true, lineweights?: true} → {imported, handles, layers, pages, page, warnings?, zoomed}: vector paths, fills and supported text become editable objects; raster images and other unsupported content are reported. A scanned PDF has no editable vector content"),
+            .params("{path | data: base64, name?: \"x.pdf\", page?: 1.. (default 1), password?, at?: [x,y] (default 0,0), printedScale?: paper:model ratio such as 1:2 OR scale?: multiplier (default 1), expectedSizeMm?: [width,height] of a closed outline (tolerance 0.05 mm or 1%, whichever is smaller), text?: true, fills?: true, lineweights?: true} → {imported, handles, layers, pages, page, verifiedSizeMm?, warnings?, zoomed}: vector paths, fills and supported text become editable objects; raster images and other unsupported content are reported. A scanned PDF has no editable vector content"),
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
@@ -308,8 +308,52 @@ pub(crate) fn units_per_mm(d: &Drawing) -> f64 {
     }
 }
 
+fn printed_scale(value: &Value) -> Option<f64> {
+    fn part(s: &str) -> Option<f64> {
+        let (integer, decimal) = s.split_once('.').map_or((s, None), |(i, d)| (i, Some(d)));
+        let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        if s.len() > 16 || !digits(integer) || integer.len() > 1 && integer.starts_with('0') || decimal.is_some_and(|d| !digits(d)) {
+            return None;
+        }
+        s.parse::<f64>().ok().filter(|n| *n > 0.0)
+    }
+    let (paper, model) = value.as_str()?.split_once(':')?;
+    let factor = part(model)? / part(paper)?;
+    (1e-6..=1e6).contains(&factor).then_some(factor)
+}
+
+// The vector reader converts PDF points to the destination drawing units.
+// Compare the positioned geometry in millimetres before import_drawing touches history.
+fn check_pdf_size(cmd: &str, source: &Drawing, requested: &Value, mm: f64) -> Result<[f64; 2]> {
+    let dimension = |v: &Value| v.as_f64().filter(|n| (1e-6..=1e9).contains(n));
+    let Some([w, h]) = requested.as_array().map(Vec::as_slice) else {
+        return Err(bad(cmd, "expectedSizeMm must be [width, height]"));
+    };
+    let (Some(width), Some(height)) = (dimension(w), dimension(h)) else {
+        return Err(bad(cmd, "expectedSizeMm requires two positive dimensions in millimetres"));
+    };
+    // Printed coordinates are rounded. Limit the allowance on small features too.
+    let close = |actual: f64, expected: f64| (actual - expected).abs() <= (expected * 0.01).min(0.05);
+    for e in source.model.iter() {
+        if matches!(&e.kind, EntityKind::Circle(_)) || matches!(&e.kind, EntityKind::LwPolyline(poly) if poly.closed) {
+            let b = cadcraft_doc::entity_bounds(source, e, 0);
+            let size = [(b.max.x - b.min.x) * mm, (b.max.y - b.min.y) * mm];
+            if !b.is_empty() && close(size[0], width) && close(size[1], height) {
+                return Ok(size);
+            }
+        }
+    }
+    Err(bad(cmd, "no closed PDF outline matches the requested size in millimetres. Check the page and printedScale"))
+}
+
 fn run_pdfimport(s: &mut Session, p: &Value) -> Result<Value> {
-    let (at, scale) = placement("pdfimport", p)?;
+    let (at, mut scale) = placement("pdfimport", p)?;
+    if let Some(ratio) = p.get("printedScale") {
+        if p.get("scale").is_some() {
+            return Err(bad("pdfimport", "use either printedScale or scale"));
+        }
+        scale = printed_scale(ratio).ok_or_else(|| bad("pdfimport", "printedScale must be a positive paper:model ratio such as 1:2"))?;
+    }
     let (bytes, name) = source_file("pdfimport", p, "import.pdf")?;
     if !is_pdf(&bytes) {
         return Err(bad("pdfimport", format!("{} is not a PDF file", source_name(&name))));
@@ -338,9 +382,14 @@ fn import_pdf(s: &mut Session, cmd: &str, p: &Value, bytes: &[u8], name: &str, a
         };
         return Err(bad(cmd, message));
     }
+    let verified_size =
+        if let Some(size) = p.get("expectedSizeMm") { Some(check_pdf_size(cmd, &source, size, scale.abs() / units_per_mm(s.doc()?))?) } else { None };
     let warnings = source.read_notes.clone();
     let mut result = import_drawing(s, &source, at, scale, &source_name(name))?;
     if let Some(object) = result.as_object_mut() {
+        if let Some(size) = verified_size {
+            object.insert("verifiedSizeMm".into(), json!(size));
+        }
         object.insert("pages".into(), json!(pages));
         object.insert("page".into(), json!(page));
         object.insert("warnings".into(), json!(warnings));
@@ -1039,6 +1088,16 @@ mod tests {
         s.cmdline("").unwrap();
         s.cmdline("circle 50,25 20").unwrap();
         s
+    }
+
+    #[test]
+    fn print_ratios_are_paper_to_model() {
+        for (label, factor) in [("1:2", 2.0), ("2:1", 0.5), ("1:1", 1.0), ("1:2.5", 2.5), ("0.5:1", 2.0)] {
+            assert_eq!(printed_scale(&json!(label)), Some(factor));
+        }
+        for bad in ["", "1:2\n", "1:0", "0:1", "1.0:", "1:2:3", "x:1", "01:2", "1:1000001", "1:1e2", "-1:2", "1:0."] {
+            assert_eq!(printed_scale(&json!(bad)), None, "{bad:?}");
+        }
     }
 
     fn scanned_pdf(_: &[u8], _: &Value) -> std::result::Result<(Drawing, usize), String> {
