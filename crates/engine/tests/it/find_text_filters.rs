@@ -84,6 +84,24 @@ fn layout_keeps_the_texts_its_viewports_show() {
 }
 
 #[test]
+fn model_is_the_whole_model_even_when_a_sheet_only_shows_part_of_it() {
+    let mut s = session();
+    let notes = texts(&mut s, json!({"contains": "note"}));
+    let sheet = texts(&mut s, json!({"layout": "A", "contains": "note"}));
+    assert!(!sheet.is_empty() && sheet.len() < notes.len());
+    for name in ["Model", "model", "MODEL"] {
+        let model = texts(&mut s, json!({"layout": name, "contains": "note"}));
+        assert_eq!(model, notes);
+    }
+    let window = json!([[-50, -50], [100, 50]]);
+    assert_eq!(texts(&mut s, json!({"layout": "Model", "contains": "note", "window": window})), sheet);
+
+    // A model-space filter must never turn into an unrestricted search of a paper sheet.
+    s.execute("layout.set", &json!({"name": "A"})).unwrap();
+    assert!(s.execute("texts", &json!({"layout": "Model"})).is_err());
+}
+
+#[test]
 fn an_unknown_layout_is_an_error_not_every_text() {
     let mut s = session();
     assert!(s.execute("texts", &json!({"layout": "Nope"})).is_err());
