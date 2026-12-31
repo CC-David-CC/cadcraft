@@ -281,7 +281,8 @@ impl AccountView {
             return None;
         }
         let id = bounded(packet, "command", 32)?;
-        let args: Value = serde_json::from_str(&bounded(packet, "args", 1024)?).ok()?;
+        let limit = if id == "cad-pdf" { crate::live_drawing::MAX_ENCODED + 1024 } else { 1024 };
+        let args: Value = serde_json::from_str(&bounded(packet, "args", limit)?).ok()?;
         let command = crate::live_drawing::command(d, &id, &args)?;
         let revision = d.revision;
         // A message may sit in the frame's inbox past Stop or a human edit.
@@ -291,14 +292,47 @@ impl AccountView {
         if !gate.call1(&JsValue::UNDEFINED, packet).ok()?.as_bool()? {
             return None;
         }
-        if command != "inspect" {
+        let mut pdf = None;
+        let mut labels = None;
+        if id == "cad-texts" {
+            let expected = args["contains"].as_str()?;
+            let result = app.run(command, json!({"contains":expected,"limit":1})).ok()?;
+            labels = Some(crate::live_drawing::label_match(&result, expected)?);
+        } else if id == "cad-label" {
+            app.run(command, json!({"handle":args["handle"],"text":args["text"]})).ok()?;
+        } else if id == "cad-pdf" {
+            let scale = args["scale"].as_f64()?;
+            match app.run(command, args) {
+                Ok(value) => {
+                    let mut report = crate::live_drawing::pdf_result(&value, scale)?;
+                    // Fit the entire new drawing. A failed view change does not roll back the import.
+                    report["fitted"] = json!(app.run("zoom.extents", json!({})).is_ok());
+                    pdf = Some(report);
+                }
+                Err(error) => {
+                    let state = app.session.state().ok()?;
+                    return (state.revision == revision && !state.is_dirty() && state.doc.entity_count() == 0)
+                        .then(|| crate::live_drawing::pdf_error(&error));
+                }
+            }
+        } else if command != "inspect" {
             app.run(command, if id == "cad-history" { json!({}) } else { args }).ok()?;
         }
         let after = app.session.state().ok()?;
-        if !matches!(command, "inspect" | "zoom.extents") && after.revision == revision {
+        if !matches!(command, "inspect" | "texts" | "zoom.extents") && after.revision == revision {
             return None;
         }
-        Some(crate::live_drawing::describe(after))
+        let mut result = crate::live_drawing::describe(after);
+        if command == "inspect" || pdf.is_some() {
+            result["measurements"] = crate::live_drawing::measurements(after);
+        }
+        if let Some(matches) = labels {
+            result["labels"] = matches;
+        }
+        if let Some(report) = pdf {
+            result["pdf"] = report;
+        }
+        Some(result)
     }
 
     fn operation(&self, app: &mut CadApp, packet: &JsValue, id: String) -> Result<(), String> {
