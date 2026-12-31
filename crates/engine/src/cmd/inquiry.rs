@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
         CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo().report_only(),
         CommandSpec::new("texts", "Query Texts", run_texts)
-            .params("{contains?: text (any case; `query` is the same filter; not both with different values), layer? (the layer reported in the row: the text's own, an attribute's effective layer), tag? (attribute tag; wildcards * ? #; comma-separated list; drops non-attributes), block? (attributes of references to this block; wildcards; comma-separated list), layout? (layout name as given: texts whose insertion point is in the model area its viewports that are on show, through their twist and clip; layer visibility is not checked; model space only), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer (an attribute's own: its definition's unless set), text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
+            .params("{contains?: text (any case; `query` is the same filter; not both with different values), layer? (the layer reported in the row: the text's own, an attribute's effective layer), tag? (attribute tag; wildcards * ? #; comma-separated list; drops non-attributes), block? (attributes of references to this block; wildcards; comma-separated list), layout? (in model space, Model searches the whole model, a sheet name limits insertion points to its active viewports with twist and clip. Layer visibility is not checked), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer (an attribute's own: its definition's unless set), text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
         CommandSpec::new("countlist", "Count List", count::run_countlist)
             .params("{space?: all (default)|current|model|<layout>, nested?: bool} → per-block counts, as COUNT")
@@ -868,6 +868,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let layout_viewports = match &layout {
         None => None,
         Some(_) if st.space.is_paper() => return Err(bad(CMD, "`layout` filters model space texts; switch to model space first")),
+        Some(l) if l.eq_ignore_ascii_case("Model") => None,
         Some(l) => Some(crate::cmd::layout::areas::layout_viewports(&st.doc, l).ok_or_else(|| bad(CMD, format!("no layout named `{l}`")))?),
     };
     let Some(store) = st.doc.space(&st.space) else { return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "texts": [] })) };

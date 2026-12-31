@@ -329,6 +329,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Time spent waiting for the user or model can outlast the linked editor's connection.
+    /// The first edit after that wait goes once on a fresh connection. Active ones are reused.
+    #[test]
+    fn an_idle_window_reconnects_before_the_next_edit() {
+        use craft_automation::security::CHALLENGE_METHOD;
+
+        let (port, seen) = agent_server(TOKEN);
+        let mut remote = Remote::signed_in(&format!("127.0.0.1:{port}"), TOKEN.to_string()).unwrap();
+        let reply = Ok(json!({"window": true}));
+        assert_eq!(remote.call("drawing.inspect", json!({})), reply);
+        remote.simulate_idle_window();
+        assert_eq!(remote.call("app.save", json!({"path": "copy.dxf"})), reply);
+        assert_eq!(remote.call("drawing.inspect", json!({})), reply);
+
+        let seen = seen.lock().unwrap();
+        let methods: Vec<_> =
+            seen.iter().filter_map(|r| r["method"].as_str()).filter(|m| matches!(*m, CHALLENGE_METHOD | "drawing.inspect" | "app.save")).collect();
+        assert_eq!(methods, [CHALLENGE_METHOD, "drawing.inspect", CHALLENGE_METHOD, "app.save", "drawing.inspect"]);
+    }
+
     /// While the launcher's switch doesn't let agents in and no window is published, calls work
     /// without a window, as plain `mcp` always did, held to no folders the command didn't give.
     #[test]

@@ -226,6 +226,7 @@ fn find_text_reads_texts_and_render_shows_one_area() {
     tool(&mut s, "execute", json!({"command": "rectang", "params": {"p1": [0, 0], "p2": [10, 5]}}));
 
     let all = tool(&mut s, "find_text", json!({}));
+    assert_eq!(tool(&mut s, "find_text", json!({"layout": "Model"})), all);
     assert_eq!(all["count"], 3);
     let r = tool(&mut s, "find_text", json!({"contains": "recamara"}));
     assert_eq!(r["count"], 1);
